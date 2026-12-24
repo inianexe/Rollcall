@@ -82,7 +82,7 @@ final class AttendanceEventNotifier {
                 String oldSignature = prefs.getString("session_" + entry.getKey(), "");
                 if (oldSignature.isEmpty()) {
                     if (beforeAt > 0 && session.startsAt > System.currentTimeMillis())
-                        post(context, "schedule_updates", "Class added to your schedule", session.name + " is on your timetable.",
+                        post(context, "schedule_updates", "New class scheduled", scheduleDetails(session),
                                 "week", "schedule:new:" + entry.getKey());
                     continue;
                 }
@@ -91,12 +91,16 @@ final class AttendanceEventNotifier {
             if (previous == null) continue;
             String signature = signature(session);
             if (!signature.equals(signature(previous))) {
-                post(context, "schedule_updates", session.cancelled ? "Class cancelled" : "Class schedule updated",
-                        session.name + (session.cancelled ? " has been cancelled." : " has a schedule or location change."),
+                post(context, "schedule_updates", scheduleTitle(previous, session),
+                        scheduleDetails(session),
                         "week", "schedule:" + entry.getKey() + ":" + signature.hashCode());
             }
         }
         saveTimetable(prefs, after);
+    }
+
+    static synchronized void timetableBaseline(Context context, List<LiveSnapshotStore.ClassSession> rows) {
+        saveTimetable(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), rows);
     }
 
     static synchronized void syncError(Context context, String before, String after) {
@@ -107,6 +111,23 @@ final class AttendanceEventNotifier {
     }
 
     static boolean targetSide(double percentage, int target) { return percentage >= target; }
+
+    static String scheduleTitle(LiveSnapshotStore.ClassSession previous, LiveSnapshotStore.ClassSession current) {
+        if (current.cancelled) return "Class cancelled";
+        if (previous.cancelled) return "Class restored";
+        if (previous.startsAt != current.startsAt || previous.endsAt != current.endsAt) return "Class time changed";
+        if (!java.util.Objects.equals(previous.location, current.location)) return "Class room changed";
+        if (!java.util.Objects.equals(previous.staff, current.staff)) return "Class teacher changed";
+        return "Class schedule updated";
+    }
+
+    private static String scheduleDetails(LiveSnapshotStore.ClassSession session) {
+        String when = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM,
+                java.text.DateFormat.SHORT).format(new java.util.Date(session.startsAt));
+        String location = session.location == null || session.location.trim().isEmpty()
+                ? "Room not provided" : session.location.trim();
+        return session.name + " · " + when + " · " + location;
+    }
     static synchronized void setTargetBaseline(Context context, List<Attendance> rows, int target) {
         saveAttendance(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), rows, target);
     }
@@ -159,6 +180,22 @@ final class AttendanceEventNotifier {
     }
     private static void post(Context context, String channel, String title, String message, String destination, String key) {
         int id = key.hashCode() & 0x7fffffff;
+        if (!"sync_status".equals(channel)) {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            try {
+                org.json.JSONArray prior = new org.json.JSONArray(prefs.getString("updates", "[]"));
+                org.json.JSONArray next = new org.json.JSONArray();
+                org.json.JSONObject item = new org.json.JSONObject();
+                item.put("title", title).put("message", message).put("destination", destination)
+                        .put("time", System.currentTimeMillis()).put("key", key);
+                next.put(item);
+                for (int i = 0; i < prior.length() && next.length() < 100; i++) {
+                    org.json.JSONObject old = prior.optJSONObject(i);
+                    if (old != null && !key.equals(old.optString("key"))) next.put(old);
+                }
+                prefs.edit().putString("updates", next.toString()).apply();
+            } catch (org.json.JSONException ignored) { }
+        }
         ClassAttendanceNotifier.postEvent(context, channel, title, message, destination, id);
     }
     private static String leaveKey(LiveSnapshotStore.LeaveRecord row) {

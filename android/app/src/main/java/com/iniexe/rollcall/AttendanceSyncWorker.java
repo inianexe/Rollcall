@@ -53,10 +53,14 @@ public final class AttendanceSyncWorker extends Worker {
         try {
             JSONObject account = new JSONObject(savedContext);
             JSONObject attendanceBody = request("/api/Attendance/getDtaForStupage", account, cookies);
-            JSONArray subjects = attendanceBody.optJSONObject("output") == null ? null
-                    : attendanceBody.optJSONObject("output").optJSONObject("data") == null ? null
-                    : attendanceBody.optJSONObject("output").optJSONObject("data").optJSONArray("subjectList");
-            if (subjects == null) throw new IllegalStateException("MyCamu returned an unreadable attendance list.");
+            JSONObject attendanceOutput = attendanceBody.optJSONObject("output");
+            JSONObject attendanceData = attendanceOutput == null ? null : attendanceOutput.optJSONObject("data");
+            if (attendanceData == null) throw new IllegalStateException("MyCamu returned an unreadable attendance list.");
+            JSONArray subjects = attendanceData.optJSONArray("subjectList");
+            if (subjects == null) subjects = new JSONArray();
+            if (!savedContext.equals(prefs.getString("account_context", ""))
+                    || !SemesterSnapshotStore.key(account).equals(SemesterSnapshotStore.currentKey(context)))
+                return Result.success();
 
             List<Attendance> attendanceRows = new ArrayList<>();
             for (int i = 0; i < Math.min(subjects.length(), 500); i++) {
@@ -66,24 +70,21 @@ public final class AttendanceSyncWorker extends Worker {
                         subject.optInt("pnt", -1), subject.optInt("all", -1))); }
                 catch (IllegalArgumentException ignored) { }
             }
-            if (!attendanceRows.isEmpty()) LiveSnapshotStore.attendance(context, attendanceRows);
-
             String partialSyncError = "";
             List<LiveSnapshotStore.ClassSession> refreshedSessions = null;
+            boolean timetableFailed = false;
             try { refreshedSessions = fetchTimetable(account, cookies, now()); }
-            catch (Exception ignored) { partialSyncError = "Attendance refreshed, but timetable sync failed. Open Rollcall to retry."; }
-            if (refreshedSessions != null) {
-                LiveSnapshotStore.timetable(context, refreshedSessions);
-                ClassReminderScheduler.schedule(context, refreshedSessions);
+            catch (Exception ignored) {
+                timetableFailed = true;
+                partialSyncError = "Attendance refreshed, but timetable sync failed. Open Rollcall to retry.";
             }
             List<LiveSnapshotStore.LeaveRecord> refreshedLeaves = null;
             try { refreshedLeaves = fetchLeaves(account, cookies, LiveSnapshotStore.get().leaves); }
             catch (Exception ignored) { partialSyncError = partialSyncError.isEmpty()
                     ? "Attendance refreshed, but leave and OD sync failed. Open Rollcall to retry."
                     : "Attendance refreshed, but timetable and leave/OD sync failed. Open Rollcall to retry."; }
-            if (refreshedLeaves != null) LiveSnapshotStore.leaves(context, refreshedLeaves);
-
-            List<LiveSnapshotStore.ClassSession> sessions = LiveSnapshotStore.get().timetable;
+            List<LiveSnapshotStore.ClassSession> sessions = refreshedSessions == null
+                    ? LiveSnapshotStore.get().timetable : refreshedSessions;
             Set<String> neededCodes = new HashSet<>();
             long now = System.currentTimeMillis();
             for (LiveSnapshotStore.ClassSession session : sessions) {
@@ -165,16 +166,32 @@ public final class AttendanceSyncWorker extends Worker {
                     notifyStatuses.add(status);
                 }
             }
-            if (isStopped() || !savedContext.equals(prefs.getString("account_context", ""))) return Result.success();
-            for (int i = 0; i < notifySessions.size(); i++) notifyOnce(context, notifySessions.get(i), notifyStatuses.get(i));
-            LiveSnapshotStore.mergeClassMarks(context, history);
-            LiveSnapshotStore.mergeClassMarks(context, marks);
-            LiveSnapshotStore.syncError(context, partialSyncError);
-            prefs.edit().putLong("last_background_success", now).apply();
-            CloudAccountClient.enqueueSnapshotSync(context);
+            synchronized (SemesterSnapshotStore.class) {
+                if (isStopped() || !savedContext.equals(prefs.getString("account_context", ""))
+                        || !SemesterSnapshotStore.key(account).equals(SemesterSnapshotStore.currentKey(context)))
+                    return Result.success();
+                LiveSnapshotStore.attendance(context, attendanceRows);
+                if (timetableFailed) LiveSnapshotStore.timetableUnavailable(context);
+                if (refreshedSessions != null) {
+                    long[] window = LiveSnapshotStore.timetableWindow(now);
+                    LiveSnapshotStore.timetableWindow(context, refreshedSessions, window[0], window[1], true);
+                    ClassReminderScheduler.schedule(context, LiveSnapshotStore.get().timetable);
+                }
+                if (refreshedLeaves != null) LiveSnapshotStore.leaves(context, refreshedLeaves);
+                for (int i = 0; i < notifySessions.size(); i++) notifyOnce(context, notifySessions.get(i), notifyStatuses.get(i));
+                LiveSnapshotStore.mergeClassMarks(context, history);
+                LiveSnapshotStore.mergeClassMarks(context, marks);
+                LiveSnapshotStore.syncError(context, partialSyncError);
+                SemesterSnapshotStore.saveCurrent(context);
+                prefs.edit().putLong("last_background_success", now).apply();
+                CloudAccountClient.enqueueSnapshotSync(context);
+            }
             return Result.success();
         } catch (Exception e) {
-            LiveSnapshotStore.syncError(context, "Background refresh could not confirm MyCamu data. Open MyCamu to sync.");
+            synchronized (SemesterSnapshotStore.class) {
+                if (savedContext.equals(prefs.getString("account_context", "")))
+                    LiveSnapshotStore.syncError(context, "Background refresh could not confirm MyCamu data. Open MyCamu to sync.");
+            }
             return Result.retry();
         }
     }
@@ -182,33 +199,45 @@ public final class AttendanceSyncWorker extends Worker {
     private static long now() { return System.currentTimeMillis(); }
 
     private static List<LiveSnapshotStore.ClassSession> fetchTimetable(JSONObject account, String cookies, long now) throws Exception {
-        java.util.Calendar start = java.util.Calendar.getInstance(), end = java.util.Calendar.getInstance();
+        java.util.Calendar start = java.util.Calendar.getInstance();
         start.setTimeInMillis(now); start.set(java.util.Calendar.DAY_OF_WEEK, java.util.Calendar.SUNDAY);
         start.set(java.util.Calendar.HOUR_OF_DAY, 0); start.set(java.util.Calendar.MINUTE, 0); start.set(java.util.Calendar.SECOND, 0); start.set(java.util.Calendar.MILLISECOND, 0);
-        end.setTimeInMillis(start.getTimeInMillis()); end.add(java.util.Calendar.DAY_OF_YEAR, 6);
-        JSONObject body = new JSONObject(account.toString());
-        body.put("start", new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(start.getTime()));
-        body.put("end", new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(end.getTime()));
-        body.put("schdlTyp", "showCurWeek"); body.put("isShowCancelledPeriod", true); body.put("isFromTt", true);
-        JSONObject response = request("/api/Timetable/get", body, cookies);
-        JSONObject output = response.optJSONObject("output"); JSONArray groups = output == null ? null : output.optJSONArray("data");
-        if (groups == null || groups.length() < 2) throw new IllegalStateException("MyCamu returned an unreadable timetable.");
         List<LiveSnapshotStore.ClassSession> result = new ArrayList<>();
-        for (int group = 0; group < Math.min(3, groups.length()); group++) {
-            JSONArray values = groups.optJSONArray(group);
-            for (int i = 0; values != null && i < Math.min(values.length(), 1000); i++) {
-                JSONObject row = values.optJSONObject(i); if (row == null) continue;
-                long begins = parseApiTime(row.optString("start", row.optString("eventDate", "")));
-                if (begins <= 0) continue;
-                long ends = parseApiTime(row.optString("end", ""));
-                String kind = row.optString("type", row.optString("eTy", group == 2 ? "event" : "class"));
-                boolean allDay = group == 2 || row.optBoolean("allDay");
-                boolean cancelled = kind.toLowerCase(Locale.ROOT).contains("cancel") || row.optString("className").toLowerCase(Locale.ROOT).contains("cancel");
-                String code = row.optString("SubCd", ""), id = row.optString("_id", row.optString("id", row.optString("PeriodId", "")));
-                if (id.isEmpty()) id = code + "_" + begins;
-                result.add(new LiveSnapshotStore.ClassSession(id, code, row.optString("SubNa", row.optString("title", "Class")),
-                        row.optString("StaffNm", ""), row.optString("LocBtch", ""), kind, begins,
-                        ends > 0 ? ends : begins, allDay, cancelled));
+        for (int week = 0; week < 2; week++) {
+            java.util.Calendar weekStart = (java.util.Calendar) start.clone();
+            weekStart.add(java.util.Calendar.DAY_OF_YEAR, 7 * week);
+            java.util.Calendar weekEnd = (java.util.Calendar) weekStart.clone();
+            weekEnd.add(java.util.Calendar.DAY_OF_YEAR, 6);
+            JSONObject body = new JSONObject(account.toString());
+            body.put("start", new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(weekStart.getTime()));
+            body.put("end", new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(weekEnd.getTime()));
+            body.put("schdlTyp", "showCurWeek");
+            body.put("isShowCancelledPeriod", true); body.put("isFromTt", true);
+            JSONObject response;
+            try { response = request("/api/Timetable/get", body, cookies); }
+            catch (HttpStatusException error) {
+                if (error.statusCode == 500 && error.emptyTimetable) continue;
+                throw error;
+            }
+            JSONObject output = response.optJSONObject("output"); JSONArray groups = output == null ? null : output.optJSONArray("data");
+            if (groups == null || groups.length() < 2 || groups.optJSONArray(0) == null || groups.optJSONArray(1) == null)
+                throw new IllegalStateException("MyCamu returned an unreadable timetable.");
+            for (int group = 0; group < Math.min(3, groups.length()); group++) {
+                JSONArray values = groups.optJSONArray(group);
+                for (int i = 0; values != null && i < Math.min(values.length(), 1000); i++) {
+                    JSONObject row = values.optJSONObject(i); if (row == null) continue;
+                    long begins = parseApiTime(row.optString("start", row.optString("eventDate", "")));
+                    if (begins <= 0) continue;
+                    long ends = parseApiTime(row.optString("end", ""));
+                    String kind = row.optString("type", row.optString("eTy", group == 2 ? "event" : "class"));
+                    boolean allDay = group == 2 || row.optBoolean("allDay");
+                    boolean cancelled = kind.toLowerCase(Locale.ROOT).contains("cancel") || row.optString("className").toLowerCase(Locale.ROOT).contains("cancel");
+                    String code = row.optString("SubCd", ""), id = row.optString("_id", row.optString("id", row.optString("PeriodId", "")));
+                    if (id.isEmpty()) id = code + "_" + begins;
+                    result.add(new LiveSnapshotStore.ClassSession(id, code, row.optString("SubNa", row.optString("title", "Class")),
+                            row.optString("StaffNm", ""), row.optString("LocBtch", ""), kind, begins,
+                            ends > 0 ? ends : begins, allDay, cancelled));
+                }
             }
         }
         return result;
@@ -314,19 +343,36 @@ public final class AttendanceSyncWorker extends Worker {
             try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
             int code = connection.getResponseCode();
             InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
-            if (stream == null || code == 401 || code == 403) throw new IllegalStateException("MyCamu session expired.");
+            if (code == 401 || code == 403) throw new IllegalStateException("MyCamu session expired.");
+            if (stream == null) {
+                if (code < 200 || code >= 300) throw new HttpStatusException(code, false);
+                throw new IllegalStateException("MyCamu returned an empty response.");
+            }
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             int n;
             while ((n = stream.read(buffer)) >= 0) output.write(buffer, 0, n);
-            if (code == 500 && "/api/Timetable/get".equals(path)) {
-                // shortcut: MyCamu reports this account's empty timetable as HTTP 500; revisit if its API changes.
-                JSONArray groups = new JSONArray().put(new JSONArray()).put(new JSONArray()).put(new JSONArray());
-                JSONObject data = new JSONObject().put("data", groups);
-                return new JSONObject().put("output", data);
-            }
-            if (code < 200 || code >= 300) throw new IllegalStateException("MyCamu request failed.");
-            return new JSONObject(output.toString("UTF-8"));
+            String responseText = output.toString("UTF-8");
+            if (code < 200 || code >= 300)
+                throw new HttpStatusException(code, "/api/Timetable/get".equals(path) && isEmptyTimetableResponse(responseText));
+            return new JSONObject(responseText);
         } finally { connection.disconnect(); }
+    }
+
+    static boolean isEmptyTimetableResponse(String body) {
+        String message = body == null ? "" : body.toLowerCase(Locale.ROOT);
+        return message.contains("no classes scheduled") || message.contains("no classes found")
+                || message.contains("no timetable data") || message.contains("no timetable found")
+                || message.contains("no schedule found") || message.contains("timetable is empty")
+                || message.contains("no data were found");
+    }
+
+    private static final class HttpStatusException extends Exception {
+        final int statusCode;
+        final boolean emptyTimetable;
+        HttpStatusException(int statusCode, boolean emptyTimetable) {
+            this.statusCode = statusCode;
+            this.emptyTimetable = emptyTimetable;
+        }
     }
 }

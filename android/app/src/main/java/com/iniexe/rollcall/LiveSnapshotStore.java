@@ -73,6 +73,7 @@ final class LiveSnapshotStore {
         final long attendanceAt;
         final List<ClassSession> timetable;
         final long timetableAt;
+        final boolean timetableCoverageKnown;
         final List<LeaveRecord> leaves;
         final long leavesAt;
         final List<ClassMark> classMarks;
@@ -81,12 +82,14 @@ final class LiveSnapshotStore {
         final String status;
 
         Snapshot(List<Attendance> attendance, long attendanceAt, List<ClassSession> timetable, long timetableAt,
-                 List<LeaveRecord> leaves, long leavesAt, List<ClassMark> classMarks, long classMarksAt,
+                List<LeaveRecord> leaves, long leavesAt, List<ClassMark> classMarks, long classMarksAt,
+                boolean timetableCoverageKnown,
                  String syncError, String status) {
             this.attendance = Collections.unmodifiableList(new ArrayList<>(attendance));
             this.attendanceAt = attendanceAt;
             this.timetable = Collections.unmodifiableList(new ArrayList<>(timetable));
             this.timetableAt = timetableAt;
+            this.timetableCoverageKnown = timetableCoverageKnown;
             this.leaves = Collections.unmodifiableList(new ArrayList<>(leaves));
             this.leavesAt = leavesAt;
             this.classMarks = Collections.unmodifiableList(uniqueClassMarks(classMarks));
@@ -101,13 +104,14 @@ final class LiveSnapshotStore {
     private static final String UPDATED_AT = "updated_at";
     private static final String TIMETABLE = "timetable";
     private static final String TIMETABLE_AT = "timetable_updated_at";
+    private static final String TIMETABLE_COVERAGE_KNOWN = "timetable_coverage_known";
     private static final String LEAVES = "leaves";
     private static final String LEAVES_AT = "leaves_updated_at";
     private static final String CLASS_MARKS = "class_marks";
     private static final String CLASS_MARKS_AT = "class_marks_updated_at";
     private static final String SYNC_ERROR = "sync_error";
     private static Snapshot current = new Snapshot(Collections.emptyList(), 0, Collections.emptyList(), 0,
-            Collections.emptyList(), 0, Collections.emptyList(), 0, "", "Open MyCamu to load attendance.");
+            Collections.emptyList(), 0, Collections.emptyList(), 0, false, "", "Open MyCamu to load attendance.");
     private static Listener listener;
     private static boolean initialized;
 
@@ -116,14 +120,45 @@ final class LiveSnapshotStore {
     static synchronized void initialize(Context context) {
         if (initialized) return;
         initialized = true;
+        current = decodeSemester(captureSemester(context));
+    }
+
+    static JSONObject captureSemester(Context context) {
         SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        long updatedAt = prefs.getLong(UPDATED_AT, 0);
+        JSONObject data = new JSONObject();
+        try {
+            for (String key : new String[]{ROWS, TIMETABLE, LEAVES, CLASS_MARKS})
+                data.put(key, prefs.getString(key, "[]"));
+            for (String key : new String[]{UPDATED_AT, TIMETABLE_AT, LEAVES_AT, CLASS_MARKS_AT})
+                data.put(key, prefs.getLong(key, 0));
+            data.put(TIMETABLE_COVERAGE_KNOWN, prefs.getBoolean(TIMETABLE_COVERAGE_KNOWN, false));
+        } catch (JSONException ignored) { }
+        return data;
+    }
+
+    static synchronized void restoreSemester(Context context, JSONObject data, String semesterKey) {
+        SharedPreferences.Editor edit = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+        for (String key : new String[]{ROWS, TIMETABLE, LEAVES, CLASS_MARKS})
+            edit.putString(key, data == null ? "[]" : data.optString(key, "[]"));
+        for (String key : new String[]{UPDATED_AT, TIMETABLE_AT, LEAVES_AT, CLASS_MARKS_AT})
+            edit.putLong(key, data == null ? 0 : data.optLong(key, 0));
+        edit.putBoolean(TIMETABLE_COVERAGE_KNOWN, data != null && data.optBoolean(TIMETABLE_COVERAGE_KNOWN));
+        if (!edit.putString("current_semester_key", semesterKey).remove(SYNC_ERROR).commit())
+            throw new IllegalStateException("Could not save the current semester");
+        current = decodeSemester(captureSemester(context));
+        if (listener != null) listener.onSnapshot(current);
+        RollcallTodayWidget.refresh(context);
+    }
+
+    static Snapshot decodeSemester(JSONObject data) {
+        long updatedAt = data.optLong(UPDATED_AT, 0);
         List<Attendance> rows = new ArrayList<>();
         List<ClassSession> sessions = new ArrayList<>();
         List<LeaveRecord> leaveRows = new ArrayList<>();
         List<ClassMark> marks = new ArrayList<>();
         try {
-            JSONArray saved = new JSONArray(prefs.getString(ROWS, "[]"));
+            JSONArray saved = new JSONArray(data.optString(ROWS, "[]"));
             for (int i = 0; i < saved.length(); i++) {
                 JSONObject row = saved.optJSONObject(i);
                 if (row == null) continue;
@@ -134,7 +169,7 @@ final class LiveSnapshotStore {
             }
         } catch (JSONException ignored) { }
         try {
-            JSONArray saved = new JSONArray(prefs.getString(TIMETABLE, "[]"));
+            JSONArray saved = new JSONArray(data.optString(TIMETABLE, "[]"));
             for (int i = 0; i < saved.length(); i++) {
                 JSONObject row = saved.optJSONObject(i);
                 if (row == null) continue;
@@ -145,7 +180,7 @@ final class LiveSnapshotStore {
             }
         } catch (JSONException ignored) { }
         try {
-            JSONArray saved = new JSONArray(prefs.getString(LEAVES, "[]"));
+            JSONArray saved = new JSONArray(data.optString(LEAVES, "[]"));
             for (int i = 0; i < saved.length(); i++) {
                 JSONObject row = saved.optJSONObject(i);
                 if (row == null) continue;
@@ -155,7 +190,7 @@ final class LiveSnapshotStore {
             }
         } catch (JSONException ignored) { }
         try {
-            JSONArray saved = new JSONArray(prefs.getString(CLASS_MARKS, "[]"));
+            JSONArray saved = new JSONArray(data.optString(CLASS_MARKS, "[]"));
             for (int i = 0; i < saved.length(); i++) {
                 JSONObject row = saved.optJSONObject(i);
                 if (row != null) marks.add(new ClassMark(row.optString("id"), row.optString("code"),
@@ -163,8 +198,9 @@ final class LiveSnapshotStore {
                         row.optString("leave_type"), row.optString("leave_status"), row.optBoolean("leave_details_known")));
             }
         } catch (JSONException ignored) { }
-        current = new Snapshot(rows, updatedAt, sessions, prefs.getLong(TIMETABLE_AT, 0), leaveRows,
-                prefs.getLong(LEAVES_AT, 0), marks, prefs.getLong(CLASS_MARKS_AT, 0), prefs.getString(SYNC_ERROR, ""),
+        return new Snapshot(rows, updatedAt, sessions, data.optLong(TIMETABLE_AT, 0), leaveRows,
+                data.optLong(LEAVES_AT, 0), marks, data.optLong(CLASS_MARKS_AT, 0),
+                data.optBoolean(TIMETABLE_COVERAGE_KNOWN, false), "",
                 rows.isEmpty() ? "Open MyCamu to load attendance."
                 : "Showing the last saved MyCamu update.");
     }
@@ -196,13 +232,18 @@ final class LiveSnapshotStore {
         context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString(ROWS, saved.toString()).putLong(UPDATED_AT, updatedAt).apply();
         current = new Snapshot(rows, updatedAt, current.timetable, current.timetableAt,
-                current.leaves, current.leavesAt, current.classMarks, current.classMarksAt, "",
+                current.leaves, current.leavesAt, current.classMarks, current.classMarksAt,
+                current.timetableCoverageKnown, "",
                 "Updated from MyCamu just now.");
         if (listener != null) listener.onSnapshot(current);
         RollcallTodayWidget.refresh(context);
     }
 
     static synchronized void timetable(Context context, List<ClassSession> rows) {
+        timetable(context, rows, true);
+    }
+
+    static synchronized void timetable(Context context, List<ClassSession> rows, boolean coverageKnown) {
         Snapshot previous = current;
         AttendanceEventNotifier.timetable(context, previous.timetable, previous.timetableAt, rows);
         JSONArray saved = new JSONArray();
@@ -217,12 +258,46 @@ final class LiveSnapshotStore {
         }
         long updatedAt = System.currentTimeMillis();
         context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(TIMETABLE, saved.toString()).putLong(TIMETABLE_AT, updatedAt).apply();
+                .putString(TIMETABLE, saved.toString()).putLong(TIMETABLE_AT, updatedAt)
+                .putBoolean(TIMETABLE_COVERAGE_KNOWN, coverageKnown).apply();
         current = new Snapshot(current.attendance, current.attendanceAt, rows, updatedAt,
                 current.leaves, current.leavesAt, current.classMarks, current.classMarksAt,
-                current.syncError, current.status);
+                coverageKnown, current.syncError, current.status);
         if (listener != null) listener.onSnapshot(current);
         RollcallTodayWidget.refresh(context);
+    }
+
+    static synchronized void timetableWindow(Context context, List<ClassSession> rows,
+            long from, long until, boolean coverageKnown) {
+        List<ClassSession> merged = new ArrayList<>();
+        for (ClassSession row : current.timetable)
+            if (row.startsAt < from || row.startsAt >= until) merged.add(row);
+        for (ClassSession row : rows)
+            if (row.startsAt >= from && row.startsAt < until) merged.add(row);
+        merged.sort((a, b) -> Long.compare(a.startsAt, b.startsAt));
+        timetable(context, merged, current.timetableCoverageKnown && coverageKnown);
+    }
+
+    static long[] timetableWindow(long now) {
+        java.util.Calendar start = java.util.Calendar.getInstance();
+        start.setTimeInMillis(now);
+        start.set(java.util.Calendar.DAY_OF_WEEK, java.util.Calendar.SUNDAY);
+        start.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        start.set(java.util.Calendar.MINUTE, 0);
+        start.set(java.util.Calendar.SECOND, 0);
+        start.set(java.util.Calendar.MILLISECOND, 0);
+        java.util.Calendar end = (java.util.Calendar) start.clone();
+        end.add(java.util.Calendar.DATE, 14);
+        return new long[]{start.getTimeInMillis(), end.getTimeInMillis()};
+    }
+
+    static synchronized void timetableUnavailable(Context context) {
+        context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(TIMETABLE_COVERAGE_KNOWN, false).apply();
+        current = new Snapshot(current.attendance, current.attendanceAt, current.timetable, current.timetableAt,
+                current.leaves, current.leavesAt, current.classMarks, current.classMarksAt,
+                false, current.syncError, current.status);
+        if (listener != null) listener.onSnapshot(current);
     }
 
     static synchronized void leaves(Context context, List<LeaveRecord> rows) {
@@ -243,7 +318,8 @@ final class LiveSnapshotStore {
         context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString(LEAVES, saved.toString()).putLong(LEAVES_AT, updatedAt).apply();
         current = new Snapshot(current.attendance, current.attendanceAt, current.timetable, current.timetableAt,
-                rows, updatedAt, current.classMarks, current.classMarksAt, current.syncError, current.status);
+                rows, updatedAt, current.classMarks, current.classMarksAt, current.timetableCoverageKnown,
+                current.syncError, current.status);
         if (listener != null) listener.onSnapshot(current);
     }
 
@@ -303,7 +379,8 @@ final class LiveSnapshotStore {
         context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString(CLASS_MARKS, saved.toString()).putLong(CLASS_MARKS_AT, updatedAt).apply();
         current = new Snapshot(current.attendance, current.attendanceAt, current.timetable, current.timetableAt,
-                current.leaves, current.leavesAt, marks, updatedAt, current.syncError, current.status);
+                current.leaves, current.leavesAt, marks, updatedAt, current.timetableCoverageKnown,
+                current.syncError, current.status);
         if (listener != null) listener.onSnapshot(current);
         RollcallTodayWidget.refresh(context);
     }
@@ -328,15 +405,17 @@ final class LiveSnapshotStore {
         context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString(SYNC_ERROR, value).apply();
         current = new Snapshot(current.attendance, current.attendanceAt, current.timetable, current.timetableAt,
-                current.leaves, current.leavesAt, current.classMarks, current.classMarksAt, value, current.status);
+                current.leaves, current.leavesAt, current.classMarks, current.classMarksAt,
+                current.timetableCoverageKnown, value, current.status);
         if (listener != null) listener.onSnapshot(current);
     }
 
     static synchronized void clear(Context context) {
+        context.getApplicationContext().getSharedPreferences("semester_snapshots", Context.MODE_PRIVATE).edit().clear().apply();
         context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply();
         context.getApplicationContext().getSharedPreferences("attendance_event_notices", Context.MODE_PRIVATE).edit().clear().apply();
         current = new Snapshot(Collections.emptyList(), 0, Collections.emptyList(), 0,
-                Collections.emptyList(), 0, Collections.emptyList(), 0, "", "Open MyCamu to load attendance.");
+                Collections.emptyList(), 0, Collections.emptyList(), 0, false, "", "Open MyCamu to load attendance.");
         if (listener != null) listener.onSnapshot(current);
         RollcallTodayWidget.refresh(context);
     }

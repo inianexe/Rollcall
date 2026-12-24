@@ -53,6 +53,16 @@ public class AttendanceTest {
         assertEquals(87.5, counted.percentage(), 0.0);
     }
 
+    @Test public void addedOdClassesIncreaseAttendedAndTotalWithoutChangingCamu() {
+        Attendance camu = new Attendance("CS101", "Algorithms", 16, 20);
+        Attendance withOd = camu.withAddedOdClasses(2);
+        assertEquals(18, withOd.attended);
+        assertEquals(22, withOd.total);
+        assertEquals(81.818181818, withOd.percentage(), 0.000001);
+        assertEquals(16, camu.attended);
+        assertEquals(20, camu.total);
+    }
+
     @Test public void rejectsInconsistentPortalRowsAndInvalidCounts() {
         assertNull(Attendance.parse("CS101 - Algorithms: 75% - (2 / 4)"));
         assertNull(Attendance.parse("CS101 - Algorithms: 125%"));

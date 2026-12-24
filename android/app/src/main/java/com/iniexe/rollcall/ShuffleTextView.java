@@ -44,6 +44,12 @@ final class ShuffleTextView extends TextView {
         animator.start();
     }
 
+    void setStaticText(CharSequence value) {
+        if (animator != null) animator.cancel();
+        finalText = value == null ? "" : value;
+        setText(finalText);
+    }
+
     String settledText() { return finalText.toString(); }
 
     @Override protected void onDetachedFromWindow() {
