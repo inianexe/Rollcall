@@ -18,6 +18,7 @@ public final class CloudSnapshotSyncWorker extends Worker {
     public CloudSnapshotSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) { super(context, params); }
 
     @NonNull @Override public Result doWork() {
+        if (BuildConfig.MYCAMU_ONLY) return Result.success();
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null || !user.isEmailVerified()) return Result.success();
         try {

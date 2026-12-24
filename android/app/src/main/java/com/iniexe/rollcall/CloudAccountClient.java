@@ -59,6 +59,7 @@ final class CloudAccountClient {
     }
 
     static void registerCurrentDevice(Context context, String fcmToken) {
+        if (BuildConfig.MYCAMU_ONLY) return;
         com.google.firebase.auth.FirebaseUser user = com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser();
         if (user == null || !user.isEmailVerified()) return;
         String deviceId = deviceId(context);
@@ -170,6 +171,7 @@ final class CloudAccountClient {
     }
 
     static void enqueueSnapshotSync(Context context) {
+        if (BuildConfig.MYCAMU_ONLY) return;
         if (com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser() == null) return;
         Constraints constraints = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
         OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(CloudSnapshotSyncWorker.class)

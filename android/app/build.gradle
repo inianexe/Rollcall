@@ -20,9 +20,10 @@ android {
         minSdk 23
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 31
-        versionName '1.0.30'
+        versionCode 39
+        versionName '1.0.38'
         buildConfigField 'String', 'ROLLCALL_API_BASE_URL', '"' + (project.findProperty('rollcallApiBaseUrl') ?: 'https://rollcall-campus-companion.pages.dev/api') + '"'
+        buildConfigField 'boolean', 'MYCAMU_ONLY', 'true'
     }
 
     signingConfigs {
@@ -41,6 +42,15 @@ android {
             if (releaseSigningReady) {
                 signingConfig signingConfigs.release
             }
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+        emergency {
+            initWith release
+            applicationIdSuffix '.emergency'
+            versionNameSuffix '-emergency'
+            buildConfigField 'boolean', 'MYCAMU_ONLY', 'true'
         }
     }
     buildFeatures { buildConfig true }
@@ -55,7 +65,8 @@ tasks.register('requireReleaseSigning') {
 }
 
 tasks.configureEach { task ->
-    if (task.name == 'packageRelease' || task.name == 'bundleRelease') {
+    if (task.name == 'processEmergencyGoogleServices') task.enabled = false
+    if (task.name in ['packageRelease', 'bundleRelease', 'packageEmergency', 'bundleEmergency']) {
         task.dependsOn('requireReleaseSigning')
     }
 }

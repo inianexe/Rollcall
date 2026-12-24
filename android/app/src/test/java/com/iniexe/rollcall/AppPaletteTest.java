@@ -20,9 +20,9 @@ public class AppPaletteTest {
         for (int i = 0; i < AppPalette.THEME_COUNT; i++) {
             AppPalette palette = AppPalette.get(true, i);
             assertEquals("Signal", AppPalette.get(true, AppPalette.SIGNAL).name);
-            assertEquals(0xFF54D68B, palette.green);
-            assertEquals(0xFFFDBA4D, palette.amber);
-            assertEquals(0xFFFF777B, palette.red);
+            assertEquals(i == AppPalette.VEYL ? 0xFFA8C4B0 : 0xFF54D68B, palette.green);
+            assertEquals(i == AppPalette.VEYL ? 0xFFD6B36A : 0xFFFDBA4D, palette.amber);
+            assertEquals(i == AppPalette.VEYL ? 0xFFE07A7A : 0xFFFF777B, palette.red);
         }
     }
 

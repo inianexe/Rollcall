@@ -30,7 +30,7 @@ public class ReactBitsNativeTest {
             screenshot("home-dark");
             scenario.onActivity(activity -> {
                 ShuffleTextView headline = find(activity.dashboard, ShuffleTextView.class);
-                assertEquals("ALEX.\nYOU GOT THIS.", headline.settledText());
+                assertEquals("ALEX.\nYOU'VE GOT THIS.", headline.settledText());
                 assertNull(find(activity.dashboard, LetterGlitchView.class));
                 assertNotNull(findText(activity.dashboard, "Updated just now"));
                 assertEquals(StatusMarkView.State.DONE,
@@ -81,18 +81,21 @@ public class ReactBitsNativeTest {
                 assertEquals(1, countViewsOfType(activity.dashboard, android.widget.SeekBar.class));
             });
 
-            tab(scenario, "Marks and academics");
-            screenshot("marks-all");
-            scenario.onActivity(activity -> {
-                OptionWheelView wheel = find(activity.dashboard, OptionWheelView.class);
-                assertNotNull(wheel);
-                assertNull(findText(activity.dashboard, "Semester GPA trend"));
-                assertNotNull(findText(activity.dashboard, "Internal assessments"));
-                assertNotNull(findText(activity.dashboard, "No internal marks synced"));
-                wheel.select(1);
-                assertNotNull(findText(activity.dashboard, "Semester results"));
-            });
-            screenshot("marks-selected");
+            if (!BuildConfig.MYCAMU_ONLY) {
+                tab(scenario, "Marks and academics");
+                screenshot("marks-all");
+                scenario.onActivity(activity -> {
+                    OptionWheelView wheel = find(activity.dashboard, OptionWheelView.class);
+                    assertNotNull(wheel);
+                    assertNull(findText(activity.dashboard, "Semester GPA trend"));
+                    assertNotNull(findText(activity.dashboard, "Internal assessments"));
+                    assertNotNull(findText(activity.dashboard, "No internal marks synced"));
+                    wheel.select(1);
+                    assertNotNull(findText(activity.dashboard, "Semester results"));
+                });
+                screenshot("marks-selected");
+            } else scenario.onActivity(activity ->
+                    assertFalse(findDescription(activity.dashboard, "Marks and academics").isShown()));
         }
     }
 
@@ -122,7 +125,7 @@ public class ReactBitsNativeTest {
             for (int repeat = 0; repeat < 3; repeat++) {
                 tab(scenario, "Courses");
                 tab(scenario, "Week");
-                tab(scenario, "Marks and academics");
+                if (!BuildConfig.MYCAMU_ONLY) tab(scenario, "Marks and academics");
                 tab(scenario, "Home");
             }
             scenario.recreate();

@@ -9,6 +9,7 @@ import android.widget.TextView;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -27,7 +28,20 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(AndroidJUnit4.class)
 public class DashboardViewNavigationTest {
-    @Test public void homeAgendaShowsClassAndExamAndFallsBackToEachAvailableItem() {
+    @Test public void whatIfHasADirectNavigationTab() {
+        try (ActivityScenario<DashboardTestActivity> scenario = ActivityScenario.launch(DashboardTestActivity.class)) {
+            scenario.onActivity(activity -> {
+                TextView tab = findText(activity.dashboard, "What if?");
+                assertNotNull(tab);
+                ((View) tab.getParent()).performClick();
+                assertFalse(activity.dashboard.isHomePageSelected());
+                assertTrue(((View) tab.getParent()).isSelected());
+                assertNull(findText(activity.dashboard, "Marks"));
+            });
+        }
+    }
+
+    @Test public void homeKeepsNextClassAndWeekWithoutExamOrExtraAgenda() {
         try (ActivityScenario<DashboardTestActivity> scenario = ActivityScenario.launch(DashboardTestActivity.class)) {
             DashboardView.State state = fixture();
             state.upcomingExamTitle = "Algorithms midterm";
@@ -37,14 +51,28 @@ public class DashboardViewNavigationTest {
             scenario.onActivity(activity -> {
                 activity.dashboard.update(state);
                 assertNotNull(findText(activity.dashboard, "Data Structures lab"));
-                assertNotNull(findText(activity.dashboard, "Algorithms midterm"));
+                assertNull(findText(activity.dashboard, "Algorithms midterm"));
+                assertNull(findText(activity.dashboard, "On your radar"));
+                assertNull(findText(activity.dashboard, "01 / EXAM"));
+                assertNull(findText(activity.dashboard, "UPCOMING EXAM"));
+                assertNull(findText(activity.dashboard, "YOUR ACADEMIC WEEK"));
+                assertNull(findText(activity.dashboard, "One class at a time. Your academic week, decoded."));
+                assertNull(findText(activity.dashboard, "YOU GOT THIS."));
+                assertNotNull(findText(activity.dashboard, "This week"));
+                assertNull(findTextPrefix(activity.dashboard, "Today ·"));
+                assertNull(findText(activity.dashboard, "Attendance plan"));
+                assertNull(findText(activity.dashboard, "Next up"));
+                assertNull(findText(activity.dashboard, "LATEST CLASS"));
+                assertNotNull(findText(activity.dashboard, "NEXT CLASS"));
             });
 
             state.timetable.clear();
             scenario.onActivity(activity -> {
                 activity.dashboard.update(state);
-                assertNotNull(findText(activity.dashboard, "Algorithms midterm"));
+                assertNull(findText(activity.dashboard, "Algorithms midterm"));
                 assertNull(findText(activity.dashboard, "Nothing scheduled"));
+                assertNull(findText(activity.dashboard, "Your timetable has taken a coffee break. That exam above hasn't."));
+                assertNull(findText(activity.dashboard, "Sync MyCamu to see your next class."));
             });
 
             state.upcomingExamTitle = "";
@@ -53,7 +81,7 @@ public class DashboardViewNavigationTest {
             state.examScheduleCheckedAt = System.currentTimeMillis();
             scenario.onActivity(activity -> {
                 activity.dashboard.update(state);
-                assertNotNull(findText(activity.dashboard, "Nothing scheduled"));
+                assertNull(findText(activity.dashboard, "Nothing scheduled"));
             });
         }
     }
@@ -67,7 +95,8 @@ public class DashboardViewNavigationTest {
             state.examScheduleCheckedAt = System.currentTimeMillis() - 3 * 60 * 60_000L;
             scenario.onActivity(activity -> {
                 activity.dashboard.update(state);
-                assertNotNull(findTextPrefix(activity.dashboard, "Saved timetable · updated"));
+                assertNull(findTextPrefix(activity.dashboard, "Saved timetable · updated"));
+                assertNotNull(findText(activity.dashboard, "This week"));
             });
 
             state.timetable.clear();
@@ -76,9 +105,8 @@ public class DashboardViewNavigationTest {
             state.examScheduleCheckedAt = 0;
             scenario.onActivity(activity -> {
                 activity.dashboard.update(state);
-                assertNotNull(findText(activity.dashboard, "Schedule refresh failed"));
-                assertNotNull(findText(activity.dashboard,
-                        "Rollcall couldn’t verify your latest class or exam schedule. Retry when your connection is ready."));
+                assertNull(findText(activity.dashboard, "Schedule refresh failed"));
+                assertNull(findText(activity.dashboard, "Your class timetable hasn’t synced yet."));
             });
         }
     }
@@ -96,6 +124,7 @@ public class DashboardViewNavigationTest {
 
             clickTab(scenario, "Week");
             scenario.onActivity(activity -> {
+                findText(activity.dashboard, "ATTENDANCE").performClick();
                 assertNotNull(findText(activity.dashboard, "Attendance history"));
                 assertNotNull(findText(activity.dashboard, "Data Structures lecture"));
                 assertNotNull(findDescription(activity.dashboard, "Data Structures lecture, Present"));
@@ -116,8 +145,9 @@ public class DashboardViewNavigationTest {
             clickTab(scenario, "Week");
             scenario.onActivity(activity -> {
                 assertNotNull(findText(activity.dashboard, "NO CLASSES\nSCHEDULED."));
-                assertNotNull(findText(activity.dashboard, "There are no classes scheduled for this week."));
-                assertNull(findText(activity.dashboard, "Refresh timetable  →"));
+                assertNotNull(findText(activity.dashboard, "No classes are scheduled in the available timetable."));
+                View refresh = findText(activity.dashboard, "Refresh timetable  →");
+                assertTrue(refresh == null || !refresh.isShown());
             });
         }
     }
@@ -128,12 +158,20 @@ public class DashboardViewNavigationTest {
             scenario.onActivity(activity -> activity.dashboard.update(state));
             clickTab(scenario, "More");
             scenario.onActivity(activity -> {
-                assertNotNull(findDescription(activity.dashboard, "Marks and academics"));
+                if (BuildConfig.MYCAMU_ONLY) {
+                    assertNotNull(findDescription(activity.dashboard, "What if?"));
+                    assertNull(findDescription(activity.dashboard, "Marks and academics"));
+                } else assertNotNull(findDescription(activity.dashboard, "Marks and academics"));
                 assertEquals(View.VISIBLE, activity.dashboard.findViewWithTag("rollcall-more-menu").getVisibility());
-                findDescription(activity.dashboard, "More: What If?").performClick();
-                assertEquals(View.GONE, activity.dashboard.findViewWithTag("rollcall-more-menu").getVisibility());
-                assertTrue(findDescription(activity.dashboard, "More, selected").isSelected());
-                findDescription(activity.dashboard, "More, selected").performClick();
+                if (!BuildConfig.MYCAMU_ONLY) {
+                    findDescription(activity.dashboard, "More: What If?").performClick();
+                    assertFalse(activity.dashboard.closeMoreMenuForBack());
+                } else {
+                    findDescription(activity.dashboard, "More, selected").performClick();
+                    findDescription(activity.dashboard, "What if?").performClick();
+                    findDescription(activity.dashboard, "More").performClick();
+                }
+                assertFalse(activity.dashboard.isHomePageSelected());
                 findDescription(activity.dashboard, "More: Leave & OD").performClick();
                 assertTrue(findDescription(activity.dashboard, "More, selected").isSelected());
                 findDescription(activity.dashboard, "Home").performClick();
@@ -163,9 +201,13 @@ public class DashboardViewNavigationTest {
                 findDescription(activity.dashboard, "More").performClick();
                 assertNotNull(findText(activity.dashboard, "Updates · 1 new"));
                 findDescription(activity.dashboard, "More: Updates").performClick();
-                assertNotNull(findText(activity.getWindow().getDecorView(), "ROLLCALL UPDATES"));
-                assertNotNull(findText(activity.getWindow().getDecorView(), "Schedule update"));
             });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            android.view.accessibility.AccessibilityNodeInfo dialog = InstrumentationRegistry
+                    .getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            assertNotNull(dialog);
+            assertFalse(dialog.findAccessibilityNodeInfosByText("ROLLCALL UPDATES").isEmpty());
+            assertFalse(dialog.findAccessibilityNodeInfosByText("Schedule update").isEmpty());
         }
     }
 
@@ -240,6 +282,7 @@ public class DashboardViewNavigationTest {
         DashboardView.State state = new DashboardView.State();
         state.attendanceLoaded = true;
         state.timetableLoaded = true;
+        state.timetableCoverageKnown = true;
         state.timetableUpdatedAt = System.currentTimeMillis();
         state.classMarksUpdatedAt = System.currentTimeMillis();
 

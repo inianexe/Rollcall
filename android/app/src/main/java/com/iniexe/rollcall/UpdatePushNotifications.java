@@ -10,6 +10,7 @@ final class UpdatePushNotifications {
     private UpdatePushNotifications() { }
 
     static void subscribeIfAllowed(Context context) {
+        if (BuildConfig.MYCAMU_ONLY) return;
         if (!context.getSharedPreferences("rollcall_notification_state", Context.MODE_PRIVATE)
                 .getBoolean("enabled", false)) return;
         if (!ClassReminderScheduler.canNotify(context)) return;

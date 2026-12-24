@@ -5,7 +5,8 @@ final class AppPalette {
     static final int CUPERTINO = 1;
     static final int GRAPHITE = 2;
     static final int ATELIER = 3;
-    static final int THEME_COUNT = 4;
+    static final int VEYL = 4;
+    static final int THEME_COUNT = 5;
     static final int SIGNAL_COURSE_ATTEND_FILL = 0xFFFF4400;
     static final int SIGNAL_SYNC_SUCCESS = 0xFF9BE4A1;
 
@@ -47,10 +48,17 @@ final class AppPalette {
                 lightInk = 0xFF29241E; lightMuted = 0xFF675E52; lightAccent = 0xFF805C3C; lightAccentText = 0xFFFFFFFF;
                 cardRadius = 22; featureRadius = 26; controlRadius = 10; navRadius = 32;
                 break;
+            case VEYL:
+                darkCanvas = 0xFF000000; darkSurface = 0xFF141414; darkRaised = 0xFF181818;
+                darkInk = 0xFFF2F2F2; darkMuted = 0xFF999999; darkAccent = 0xFF262626; darkAccentText = 0xFFF2F2F2;
+                lightCanvas = 0xFFFAFAFA; lightSurface = 0xFFFFFFFF; lightRaised = 0xFFF0F0F0;
+                lightInk = 0xFF141414; lightMuted = 0xFF626262; lightAccent = 0xFF262626; lightAccentText = 0xFFF2F2F2;
+                cardRadius = 12; featureRadius = 16; controlRadius = 8; navRadius = 16;
+                break;
             case SIGNAL:
             default:
-                darkCanvas = 0xFF0B0C0A; darkSurface = 0xFF151714; darkRaised = 0xFF1D201B;
-                darkInk = 0xFFF2F3EC; darkMuted = 0xFFA8AD9E; darkAccent = 0xFFD4FF35; darkAccentText = 0xFF15180F;
+                darkCanvas = 0xFF080908; darkSurface = 0xFF171A17; darkRaised = 0xFF222622;
+                darkInk = 0xFFF2F3EC; darkMuted = 0xFFB2B8AE; darkAccent = 0xFF8BD51F; darkAccentText = 0xFF10170B;
                 lightCanvas = 0xFFF2F2F7; lightSurface = 0xFFFFFFFF; lightRaised = 0xFFF0F0F2;
                 lightInk = 0xFF1C1C1E; lightMuted = 0xFF636366; lightAccent = 0xFF2458E5; lightAccentText = 0xFFFFFFFF;
                 cardRadius = 18; featureRadius = 22; controlRadius = 11; navRadius = 28;
@@ -62,7 +70,7 @@ final class AppPalette {
         int baseSurface = dark ? darkSurface : lightSurface;
         int baseRaised = dark ? darkRaised : lightRaised;
         int accent = this.customAccent == 0 ? (dark ? darkAccent : lightAccent) : this.customAccent;
-        boolean neutralSignal = dark && themeIndex == SIGNAL;
+        boolean neutralSignal = dark && (themeIndex == SIGNAL || themeIndex == VEYL);
         canvas = this.customAccent == 0 || neutralSignal ? baseCanvas : blend(baseCanvas, accent, dark ? .035f : .025f);
         surface = this.customAccent == 0 || neutralSignal ? baseSurface : blend(baseSurface, accent, dark ? .045f : .025f);
         raisedSurface = this.customAccent == 0 || neutralSignal ? baseRaised : blend(baseRaised, accent, dark ? .07f : .045f);
@@ -71,25 +79,27 @@ final class AppPalette {
         button = this.customAccent == 0 ? accent : accessibleAccent(accent);
         buttonText = this.customAccent == 0 ? (dark ? darkAccentText : lightAccentText) : bestText(button);
         int baseBorder = dark ? (themeIndex == GRAPHITE ? 0xFF333B45
-                : themeIndex == SIGNAL ? 0xFF30352B : 0xFF38383A) : 0xFFD1D1D6;
+                : themeIndex == VEYL ? 0xFF1C1C1C : themeIndex == SIGNAL ? 0xFF30352B : 0xFF38383A) : 0xFFD1D1D6;
         border = this.customAccent == 0 || neutralSignal ? baseBorder : blend(baseBorder, button, .24f);
         soft = raisedSurface;
-        green = dark ? 0xFF54D68B : 0xFF167C4A;
+        green = dark ? (themeIndex == VEYL ? 0xFFA8C4B0 : 0xFF54D68B) : 0xFF167C4A;
         syncSuccess = dark && themeIndex == SIGNAL ? SIGNAL_SYNC_SUCCESS : green;
-        amber = dark ? 0xFFFDBA4D : 0xFF975400;
-        red = dark ? 0xFFFF777B : 0xFFB42318;
-        track = dark ? 0xFF636366 : 0xFF8E8E93;
-        highlight = this.customAccent == 0 ? button : accessibleTextAccent(accent, canvas, dark);
+        amber = dark ? (themeIndex == VEYL ? 0xFFD6B36A : 0xFFFDBA4D) : 0xFF975400;
+        red = dark ? (themeIndex == VEYL ? 0xFFE07A7A : 0xFFFF777B) : 0xFFB42318;
+        track = dark ? (themeIndex == VEYL ? 0xFF666666 : 0xFF636366) : 0xFF8E8E93;
+        highlight = this.customAccent == 0 ? (themeIndex == VEYL ? ink : button)
+                : accessibleTextAccent(accent, themeIndex == VEYL && dark ? surface : canvas, dark);
         hero = button;
         heroText = buttonText;
         heroMuted = muted;
-        focusSurface = raisedSurface;
-        int baseFocusBorder = dark ? (themeIndex == SIGNAL ? 0xFF687455 : 0xFF77777D) : 0xFF303630;
+        focusSurface = themeIndex == VEYL && dark ? 0xFF222222 : raisedSurface;
+        int baseFocusBorder = dark ? (themeIndex == VEYL ? 0xFF666666 : themeIndex == SIGNAL ? 0xFF687455 : 0xFF77777D) : 0xFF303630;
         focusBorder = this.customAccent == 0 ? baseFocusBorder : blend(baseFocusBorder, button, .32f);
     }
 
     static String nameFor(int index) {
         switch (normalizeIndex(index)) {
+            case VEYL: return "Veyl";
             case CUPERTINO: return "Cupertino";
             case GRAPHITE: return "Graphite";
             case ATELIER: return "Atelier";

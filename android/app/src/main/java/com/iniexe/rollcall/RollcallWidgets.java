@@ -43,9 +43,9 @@ final class RollcallWidgets {
 
     private static RemoteViews build(Context context, AppWidgetManager manager, int id, Type type) {
         LiveSnapshotStore.Snapshot snapshot = LiveSnapshotStore.get();
-        SharedPreferences preferences = context.getSharedPreferences(MainActivity.class.getSimpleName() + "_preferences", Context.MODE_PRIVATE);
-        int paletteIndex = preferences.contains("color_theme") ? preferences.getInt("color_theme", 0)
-                : preferences.getInt("dark_palette", 0);
+        SharedPreferences preferences = MainActivity.preferences(context);
+        int paletteIndex = preferences.contains("color_theme") ? preferences.getInt("color_theme", AppPalette.VEYL)
+                : preferences.getInt("dark_palette", AppPalette.VEYL);
         AppPalette palette = AppPalette.get(true, paletteIndex, preferences.getInt("custom_accent_color", 0));
         Size size = size(manager.getAppWidgetOptions(id));
         int layout = type == Type.NEXT ? R.layout.widget_today

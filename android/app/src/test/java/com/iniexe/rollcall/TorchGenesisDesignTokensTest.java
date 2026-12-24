@@ -4,24 +4,24 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-/** Protects the selected Signal default and safe migration from old theme IDs. */
+/** Protects optional palettes and the Signal default without changing saved theme IDs. */
 public class TorchGenesisDesignTokensTest {
-    @Test public void signalRemainsTheDefaultBrandPalette() {
+    @Test public void signalKeepsItsBrandPalette() {
         AppPalette palette = AppPalette.get(true, 0);
         assertEquals("Signal", palette.name);
-        assertEquals(0xFF0B0C0A, palette.canvas);
-        assertEquals(0xFFD4FF35, palette.hero);
-        assertEquals(0xFFD4FF35, palette.button);
-        assertEquals(0xFFD4FF35, palette.highlight);
-        assertEquals(0xFF151714, palette.surface);
-        assertEquals(0xFF1D201B, palette.raisedSurface);
+        assertEquals(0xFF080908, palette.canvas);
+        assertEquals(0xFF8BD51F, palette.hero);
+        assertEquals(0xFF8BD51F, palette.button);
+        assertEquals(0xFF8BD51F, palette.highlight);
+        assertEquals(0xFF171A17, palette.surface);
+        assertEquals(0xFF222622, palette.raisedSurface);
         assertEquals(0xFF30352B, palette.border);
         assertEquals("Inter", AppPalette.fontNameFor(AppPalette.SIGNAL));
         assertEquals(AppPalette.SIGNAL_SYNC_SUCCESS, palette.syncSuccess);
         assertEquals(0xFFFF4400, AppPalette.SIGNAL_COURSE_ATTEND_FILL);
     }
 
-    @Test public void fourNativeThemesHaveStableIdsAndNames() {
+    @Test public void nativeThemesKeepStableIdsAndNames() {
         assertEquals("Signal", AppPalette.get(true, AppPalette.SIGNAL).name);
         assertEquals("Cupertino", AppPalette.get(true, AppPalette.CUPERTINO).name);
         assertEquals("Graphite", AppPalette.get(true, AppPalette.GRAPHITE).name);
@@ -29,6 +29,22 @@ public class TorchGenesisDesignTokensTest {
         assertEquals("Signal", AppPalette.get(true, -1).name);
         assertEquals("Signal", AppPalette.get(true, AppPalette.THEME_COUNT).name);
         assertEquals("Signal", AppPalette.get(true, 999).name);
+    }
+
+    @Test public void veylUsesItsOwnIdAndNeutralReadableSurfaces() {
+        AppPalette veyl = AppPalette.get(true, AppPalette.VEYL);
+        assertEquals(4, AppPalette.VEYL);
+        assertEquals("Veyl", veyl.name);
+        assertEquals(0xFF000000, veyl.canvas);
+        assertEquals(0xFF141414, veyl.surface);
+        assertEquals(0xFF262626, veyl.button);
+        assertEquals(0xFFF2F2F2, veyl.buttonText);
+        assertEquals(0xFF999999, veyl.muted);
+        assertEquals(AppPalette.SIGNAL, AppPalette.normalizeIndex(-1));
+        assertEquals(0, AppPalette.SIGNAL);
+        assertEquals(1, AppPalette.CUPERTINO);
+        assertEquals(2, AppPalette.GRAPHITE);
+        assertEquals(3, AppPalette.ATELIER);
     }
 
     @Test public void addedThemesHaveIndependentDarkSurfacesAndAccents() {

@@ -4,6 +4,25 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ForecastSeriesTest {
+    @Test public void defaultPlanTargetsTheNearestAttendanceThreshold() {
+        Attendance below = new Attendance("OS", "Systems", 7, 10);
+        assertTrue(ForecastSeries.defaultAttend(below, 75));
+        assertEquals(2, ForecastSeries.defaultCount(below, 75));
+
+        Attendance above = new Attendance("OS", "Systems", 9, 10);
+        assertFalse(ForecastSeries.defaultAttend(above, 75));
+        assertEquals(2, ForecastSeries.defaultCount(above, 75));
+
+        Attendance atTarget = new Attendance("OS", "Systems", 3, 4);
+        assertTrue(ForecastSeries.defaultAttend(atTarget, 75));
+        assertEquals(0, ForecastSeries.defaultCount(atTarget, 75));
+    }
+
+    @Test public void defaultPlanKeepsEmptyAndLongRecoveryWithinSliderRange() {
+        assertEquals(1, ForecastSeries.defaultCount(new Attendance("OS", "Systems", 0, 0), 75));
+        assertEquals(20, ForecastSeries.defaultCount(new Attendance("OS", "Systems", 0, 1), 100));
+    }
+
     @Test public void forecastKeepsRecordedCountsAndUsesDiscretePoints() {
         Attendance a = new Attendance("OS", "Systems", 8, 10);
         ForecastSeries miss = new ForecastSeries(a, a, false, 4, 75);
@@ -26,6 +45,14 @@ public class ForecastSeriesTest {
         assertEquals(70, f.recorded, 0);
         assertEquals(80, f.points[0], 0);
         assertTrue(f.odPreview);
+    }
+    @Test public void approvedOdAddsToCamuAttendedWithoutChangingTotal() {
+        Attendance camu = new Attendance("OS", "Systems", 16, 20);
+        Attendance corrected = camu.withApprovedOd(2, false);
+        assertEquals(18, corrected.attended);
+        assertEquals(20, corrected.total);
+        assertEquals(90, corrected.percentage(), .001);
+        assertEquals(16, camu.attended);
     }
     @Test public void exactTargetAndMaximumScenario() {
         for (int attended : new int[]{0, 1, 3, 4}) {

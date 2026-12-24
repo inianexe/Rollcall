@@ -62,6 +62,12 @@ final class Attendance {
                 total - (excludeFromTotal ? credit : 0));
     }
 
+    Attendance withAddedOdClasses(int classes) {
+        if (!countsKnown || classes < 0 || total > 1_000_000 - classes)
+            throw new IllegalArgumentException("Invalid added OD classes");
+        return new Attendance(code, name, attended + classes, total + classes);
+    }
+
     static boolean isApprovedOd(String type, String status) {
         if (type == null || status == null || !"approved".equalsIgnoreCase(status.trim())) return false;
         String normalized = type.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z]", "");

@@ -49,14 +49,14 @@ public final class UpdateActivity extends Activity {
 
     private String tag, title, notes, releaseUrl, apkName, downloadUrl, digest, policy;
     private AppPalette palette;
+    private boolean veyl;
     private Typeface brandTypeface, brandBoldTypeface;
     private LinearLayout root, content;
     private ProgressBar progressBar;
     private TextView progressLabel, statusLabel, stageLabel, backLabel;
     private DownloadManager downloads;
     private SharedPreferences prefs;
-    private SharedPreferences releasePrefs;
-    private int maybeLaterCount;
+    private boolean installRequested;
     private long downloadId = -1, totalBytes = -1, apkVersionCode = -1;
     private File apkFile;
     private int state;
@@ -66,6 +66,7 @@ public final class UpdateActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         Intent intent = getIntent();
+        installRequested = saved != null && saved.getBoolean("install_requested", false);
         tag = intent.getStringExtra(EXTRA_TAG);
         title = intent.getStringExtra(EXTRA_TITLE);
         notes = intent.getStringExtra(EXTRA_NOTES);
@@ -76,19 +77,16 @@ public final class UpdateActivity extends Activity {
         policy = intent.getStringExtra(EXTRA_POLICY);
         if (!"required".equals(policy) && !"recommended".equals(policy)) policy = "optional";
         if (!validIntent()) { finish(); return; }
+        android.app.NotificationManager manager = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager != null) manager.cancel(ReleaseUpdateWorker.NOTIFICATION_ID);
 
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        releasePrefs = getSharedPreferences("release_updates", MODE_PRIVATE);
-        if (tag.equals(releasePrefs.getString("snoozed_tag", ""))) {
-            maybeLaterCount = releasePrefs.getInt("snooze_count", 0);
-        } else {
-            releasePrefs.edit().putString("snoozed_tag", tag).putInt("snooze_count", 0).apply();
-        }
         downloads = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        SharedPreferences theme = getSharedPreferences("MainActivity_preferences", MODE_PRIVATE);
+        SharedPreferences theme = MainActivity.preferences(this);
         boolean dark = true;
-        int index = theme.getInt("color_theme", theme.getInt("dark_palette", 0));
+        int index = theme.getInt("color_theme", theme.getInt("dark_palette", AppPalette.VEYL));
         palette = AppPalette.get(true, index, theme.getInt("custom_accent_color", 0));
+        veyl = palette.themeIndex == AppPalette.VEYL;
         ThemeTypography typography = ThemeTypography.load(this, palette.themeIndex);
         brandTypeface = typography.body;
         brandBoldTypeface = typography.bodyBold;
@@ -103,7 +101,7 @@ public final class UpdateActivity extends Activity {
         int statusInset = getResources().getDimensionPixelSize(getResources().getIdentifier("status_bar_height", "dimen", "android"));
         int navigationInset = getResources().getDimensionPixelSize(getResources().getIdentifier("navigation_bar_height", "dimen", "android"));
         root.setPadding(0, statusInset, 0, navigationInset + dp(24));
-        backLabel = text("←  ROLLCALL / UPDATES", 12, palette.dark ? palette.highlight : palette.green, Typeface.BOLD);
+        backLabel = text(veyl ? "←  Updates" : "←  ROLLCALL / UPDATES", 12, palette.dark ? palette.highlight : palette.green, Typeface.BOLD);
         backLabel.setGravity(Gravity.CENTER_VERTICAL);
         backLabel.setPadding(dp(22), 0, dp(22), 0);
         backLabel.setOnClickListener(v -> finish());
@@ -159,16 +157,16 @@ public final class UpdateActivity extends Activity {
 
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setGravity(Gravity.CENTER);
+        hero.setGravity(veyl ? Gravity.LEFT : Gravity.CENTER);
         hero.setPadding(dp(20), dp(22), dp(20), dp(22));
         GradientDrawable broadcast = new GradientDrawable();
-        broadcast.setColor(palette.button);
-        broadcast.setCornerRadius(dp(18));
+        broadcast.setColor(veyl ? palette.surface : palette.button);
+        broadcast.setCornerRadius(dp(palette.cardRadius));
         hero.setBackground(broadcast);
         TextView overline = text("ROLLCALL / " + policy.toUpperCase(java.util.Locale.ROOT) + " UPDATE", 10,
                 palette.buttonText, Typeface.BOLD);
         overline.setLetterSpacing(.06f);
-        hero.addView(overline);
+        if (!veyl) hero.addView(overline);
         TextView mark = text(state == INSTALLED ? "✓" : state == FAILED ? "×" : "↗", 38,
                 palette.buttonText, Typeface.BOLD);
         mark.setGravity(Gravity.CENTER);
@@ -176,22 +174,22 @@ public final class UpdateActivity extends Activity {
         badge.setColor(0x44FFFFFF);
         badge.setCornerRadius(dp(100));
         mark.setBackground(badge);
-        hero.addView(mark, centered(dp(54), dp(54)));
-        TextView heading = text(heading().toUpperCase(java.util.Locale.ROOT), 27, palette.buttonText, Typeface.BOLD);
-        heading.setLetterSpacing(-.065f);
-        heading.setGravity(Gravity.CENTER);
+        if (!veyl) hero.addView(mark, centered(dp(54), dp(54)));
+        TextView heading = text(veyl ? heading() : heading().toUpperCase(java.util.Locale.ROOT), 27, veyl ? palette.ink : palette.buttonText, Typeface.BOLD);
+        heading.setLetterSpacing(veyl ? -.02f : -.065f);
+        heading.setGravity(veyl ? Gravity.LEFT : Gravity.CENTER);
         heading.setPadding(0, dp(10), 0, dp(3));
         hero.addView(heading);
         TextView version = text(state == INSTALLED ? "You’re on " + tag : "Version " + tag,
-                12, palette.buttonText, Typeface.BOLD);
-        version.setGravity(Gravity.CENTER);
+                12, veyl ? palette.muted : palette.buttonText, Typeface.BOLD);
+        version.setGravity(veyl ? Gravity.LEFT : Gravity.CENTER);
         hero.addView(version);
         content.addView(hero, topMargin(dp(8)));
 
         if (state == AVAILABLE || state == FAILED) {
             LinearLayout card = card();
             card.setBackground(makeCardBackground(palette.surface, palette.border));
-            card.addView(text("WHAT'S NEW / " + tag, 10, palette.muted, Typeface.BOLD));
+            card.addView(text(veyl ? "What’s new" : "WHAT'S NEW / " + tag, 10, palette.muted, Typeface.BOLD));
             card.addView(text(title == null || title.trim().isEmpty() ? "What's new" : title,
                     19, palette.ink, Typeface.BOLD), topMargin(dp(8)));
             TextView note = text(cleanNotes(notes), 13, palette.muted, Typeface.NORMAL);
@@ -209,7 +207,7 @@ public final class UpdateActivity extends Activity {
             if (state == DOWNLOADING || state == VERIFYING) {
                 progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
                 progressBar.setMax(100);
-                progressBar.setProgressTintList(android.content.res.ColorStateList.valueOf(palette.button));
+                progressBar.setProgressTintList(android.content.res.ColorStateList.valueOf(veyl ? palette.highlight : palette.button));
                 progressBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(palette.track));
                 progressBar.setIndeterminate(state == VERIFYING || totalBytes <= 0);
                 progressBar.setProgress(state == DOWNLOADING && totalBytes > 0 ? (int) (100 * downloadBytes() / totalBytes) : 0);
@@ -234,25 +232,21 @@ public final class UpdateActivity extends Activity {
             content.addView(done);
         }
 
-        Button primary = button(primaryLabel().toUpperCase(java.util.Locale.ROOT) + "  ↗");
+        Button primary = button(veyl ? primaryLabel() : primaryLabel().toUpperCase(java.util.Locale.ROOT) + "  ↗");
         primary.setOnClickListener(v -> primaryAction());
         root.addView(primary, new LinearLayout.LayoutParams(-1, dp(50)) {{ leftMargin = dp(20); rightMargin = dp(20); topMargin = dp(8); bottomMargin = dp(2); }});
         if (state != INSTALLED) {
-            TextView later = text(state == DOWNLOADING ? "Keep downloading in background" : "Maybe later", 13, palette.muted, Typeface.BOLD);
-            later.setGravity(Gravity.CENTER);
-            later.setMinHeight(dp(42));
+            Button later = button(state == DOWNLOADING ? "Keep downloading in background" : "Remind me in 24 hours");
+            later.setEnabled(state != VERIFYING && state != INSTALLING);
+            later.setTextColor(palette.ink);
+            later.setBackground(makeCardBackground(palette.surface, palette.border));
             later.setOnClickListener(v -> {
-                if (state != DOWNLOADING) {
-                    maybeLaterCount++;
-                    long delay = "required".equals(policy) ? 6L * 60 * 60 * 1000
-                            : "recommended".equals(policy) ? 24L * 60 * 60 * 1000
-                            : 7L * 24 * 60 * 60 * 1000;
-                    releasePrefs.edit().putString("snoozed_tag", tag).putInt("snooze_count", maybeLaterCount)
-                            .putLong("snoozed_until", System.currentTimeMillis() + delay).apply();
-                }
+                if (state != DOWNLOADING) ReleaseUpdateNotifier.snooze(this, tag);
                 finish();
             });
-            root.addView(later, new LinearLayout.LayoutParams(-1, dp(42)) {{ bottomMargin = dp(8); }});
+            root.addView(later, new LinearLayout.LayoutParams(-1, dp(52)) {{
+                leftMargin = dp(20); rightMargin = dp(20); topMargin = dp(6); bottomMargin = dp(8);
+            }});
         }
     }
 
@@ -266,7 +260,7 @@ public final class UpdateActivity extends Activity {
             case INSTALLING: return "Handing off to Android";
             case FAILED: return "Couldn’t finish the update";
             case INSTALLED: return "Nice, you’re updated";
-            default: return "A little upgrade";
+            default: return "Update available";
         }
     }
 
@@ -287,12 +281,12 @@ public final class UpdateActivity extends Activity {
             case INSTALLING: return "Waiting for Android";
             case FAILED: return "Try again";
             case INSTALLED: return "Done";
-            default: return "Update now";
+            default: return "Update";
         }
     }
 
     private void primaryAction() {
-        if (state == AVAILABLE || state == FAILED) startDownload();
+        if (state == AVAILABLE || state == FAILED) { installRequested = true; startDownload(); }
         else if (state == READY) installUpdate();
         else if (state == INSTALLED) finish();
     }
@@ -398,9 +392,11 @@ public final class UpdateActivity extends Activity {
             long verifiedVersion = candidateVersion;
             new Handler(Looper.getMainLooper()).post(() -> {
                 if (!resultError.isEmpty()) { fail(resultError); return; }
+                if (isFinishing() || isDestroyed()) return;
                 apkVersionCode = verifiedVersion;
                 state = READY;
                 render();
+                if (installRequested) installUpdate();
             });
         });
     }
@@ -471,6 +467,7 @@ public final class UpdateActivity extends Activity {
         if (requestCode == REQUEST_INSTALL_SOURCE) {
             state = READY;
             render();
+            if (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls()) installUpdate();
         } else if (requestCode == REQUEST_INSTALLER) {
             checkInstalledVersion();
         }
@@ -524,7 +521,7 @@ public final class UpdateActivity extends Activity {
         view.setPadding(dp(16), dp(16), dp(16), dp(16));
         GradientDrawable background = new GradientDrawable();
         background.setColor(palette.surface);
-        background.setCornerRadius(dp(16));
+        background.setCornerRadius(dp(palette.cardRadius));
         background.setStroke(dp(1), palette.border);
         view.setBackground(background);
         return view;
@@ -542,7 +539,7 @@ public final class UpdateActivity extends Activity {
     private GradientDrawable makeCardBackground(int color, int stroke) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
-        shape.setCornerRadius(dp(16));
+        shape.setCornerRadius(dp(palette.cardRadius));
         if (stroke != 0) shape.setStroke(dp(1), stroke);
         return shape;
     }
@@ -574,6 +571,11 @@ public final class UpdateActivity extends Activity {
     }
 
     private int dp(float value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("install_requested", installRequested);
+        super.onSaveInstanceState(out);
+    }
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(pollDownload);

@@ -25,7 +25,7 @@ final class ClassAttendanceNotifier {
         manager.createNotificationChannel(new NotificationChannel("od_updates", "Leave and OD updates",
                 NotificationManager.IMPORTANCE_DEFAULT));
         manager.createNotificationChannel(new NotificationChannel("schedule_updates", "Schedule updates",
-                NotificationManager.IMPORTANCE_DEFAULT));
+                NotificationManager.IMPORTANCE_HIGH));
         manager.createNotificationChannel(new NotificationChannel("sync_status", "Sync status",
                 NotificationManager.IMPORTANCE_LOW));
     }
@@ -47,6 +47,8 @@ final class ClassAttendanceNotifier {
             Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                     ? new Notification.Builder(context, channel) : new Notification.Builder(context);
             builder.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(message)
+                    .setStyle(new Notification.BigTextStyle().bigText(message))
+                    .setPriority("schedule_updates".equals(channel) ? Notification.PRIORITY_HIGH : Notification.PRIORITY_DEFAULT)
                     .setContentIntent(content).setAutoCancel(true).setCategory(Notification.CATEGORY_STATUS)
                     .setVisibility(Notification.VISIBILITY_PRIVATE);
             manager.notify(id, builder.build());

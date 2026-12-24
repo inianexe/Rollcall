@@ -36,6 +36,7 @@ public class AppPaletteContrastTest {
                 check(prefix + " button", p.buttonText, p.button);
                 check(prefix + " hero", p.heroText, p.hero);
                 check(prefix + " accent", p.highlight, p.canvas);
+                if (i == AppPalette.VEYL) check(prefix + " panel action", p.highlight, p.surface);
                 check(prefix + " positive", p.green, p.surface);
                 check(prefix + " error", p.red, p.surface);
             }
@@ -52,6 +53,8 @@ public class AppPaletteContrastTest {
                 assertTrue("highlight " + Integer.toHexString(color), ratio(p.highlight, p.canvas) >= 4.5);
                 assertTrue("body text " + Integer.toHexString(color), ratio(p.ink, p.canvas) >= 4.5);
                 assertTrue("secondary text " + Integer.toHexString(color), ratio(p.muted, p.surface) >= 4.5);
+                if (theme == AppPalette.VEYL)
+                    check("Veyl custom panel action", p.highlight, p.surface);
                 assertTrue("chosen accent preserved", p.customAccent == color);
             }
     }

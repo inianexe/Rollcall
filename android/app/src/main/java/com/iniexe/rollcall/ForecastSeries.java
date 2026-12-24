@@ -7,6 +7,17 @@ final class ForecastSeries {
     final int target, count;
     final boolean odPreview;
 
+    static boolean defaultAttend(Attendance baseline, int target) {
+        return baseline.total == 0 || baseline.percentage() <= target;
+    }
+
+    static int defaultCount(Attendance baseline, int target) {
+        if (baseline.total == 0) return 1;
+        int count = baseline.percentage() < target
+                ? baseline.periodsToRecover(target) : baseline.safeAbsences(target);
+        return Math.min(20, count);
+    }
+
     ForecastSeries(Attendance recorded, Attendance baseline, boolean attend, int count, int target) {
         if (!recorded.countsKnown || !baseline.countsKnown || count < 0 || count > 20
                 || target < 1 || target > 100) throw new IllegalArgumentException("Invalid forecast");

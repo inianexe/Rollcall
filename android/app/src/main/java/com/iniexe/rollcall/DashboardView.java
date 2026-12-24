@@ -26,11 +26,13 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Bundle;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -38,6 +40,8 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
+import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -60,6 +64,8 @@ import java.text.SimpleDateFormat;
 
 final class DashboardView extends FrameLayout {
 
+    private static final int PLANNER_PROGRESS_STEPS_PER_CLASS = 100;
+
     interface Actions {
         void onSync();
         void onPortal();
@@ -67,12 +73,15 @@ final class DashboardView extends FrameLayout {
         void onTarget();
         void onAbout();
         void onProfile();
+        default void onCheckUpdates() { onAbout(); }
         void onRemindersToggle();
-        void onFilter(boolean belowOnly);
+        void onFilter(int filter);
         void onQuery(String value);
         void onCourse(String code);
+        void onSemester(String key);
         void onAnnouncementReceipt(String campaignId, String receiptState);
         void onHomePageShown();
+        void onLivePageShown();
     }
 
     static final class State {
@@ -82,17 +91,23 @@ final class DashboardView extends FrameLayout {
         String status = "", heroMessage = "— / —";
         String overallCaption = "classes attended", targetHint = "";
         int target = 75, overallPercent = -1, courses, below, onTrack;
-        boolean belowOnly, syncing, syncError, sessionExpired, syncSucceeded, attendanceLoaded, partialSync;
+        int courseFilter;
+        boolean syncing, syncError, sessionExpired, syncSucceeded, attendanceLoaded, partialSync;
         String partialSyncStatus = "";
-        boolean timetableLoaded, leavesLoaded;
+        String planOwnerKey = "";
+        boolean timetableLoaded, timetableCoverageKnown, leavesLoaded;
         long attendanceUpdatedAt, timetableUpdatedAt, classMarksUpdatedAt, examScheduleCheckedAt;
         boolean cloudConfigured;
+        boolean localOnly;
         boolean announcementsLoaded, announcementsLoading;
         String announcementsError = "";
         List<Announcement> announcements = new ArrayList<>();
         String query = "";
         String latestClassName = "", latestClassStatus = "";
         List<Course> rows = new ArrayList<>();
+        List<String> semesterKeys = new ArrayList<>(), semesterLabels = new ArrayList<>();
+        String selectedSemesterKey = "";
+        boolean historicalSemester;
         List<ScheduleItem> timetable = new ArrayList<>();
         List<LeaveItem> leaves = new ArrayList<>();
         List<ClassMarkItem> classMarks = new ArrayList<>();
@@ -170,6 +185,7 @@ final class DashboardView extends FrameLayout {
     private final int track, focusSurface;
     private final int labBadgeBackground, labBadgeForeground;
     private final boolean cyberpunk;
+    private final boolean veyl;
     private final Typeface cyberpunkTypeface;
     private final FrameLayout pages = new FrameLayout(getContext());
     private final ScrollView[] pageScrolls = new ScrollView[5];
@@ -178,6 +194,7 @@ final class DashboardView extends FrameLayout {
     private final ArrayList<CourseRow> courseViews = new ArrayList<>();
     private final ArrayList<CourseGroupRow> courseGroupViews = new ArrayList<>();
     private final ArrayList<TextView> avatars = new ArrayList<>();
+    private final ArrayList<TextView> semesterPickers = new ArrayList<>();
     private final ArrayList<ImageView> avatarPhotos = new ArrayList<>();
     private final HashSet<String> expandedScheduleDays = new HashSet<>();
     private final Set<String> revealedContent = new HashSet<>();
@@ -187,6 +204,8 @@ final class DashboardView extends FrameLayout {
     private final Typeface uiTypeface;
     private final Typeface uiBoldTypeface;
     private final Typeface displayTypeface;
+    private final Typeface compactTypeface;
+    private final Typeface editorialTypeface;
     private final LinearLayout nav = new LinearLayout(getContext());
     private FrameLayout moreOverlay;
     private LinearLayout moreMenuPanel;
@@ -194,18 +213,22 @@ final class DashboardView extends FrameLayout {
     private LinearLayout homeHeader;
     private NavBackgroundDrawable navBackground;
     private ValueAnimator navIndicatorAnimator;
+    private int navVisualTab;
+    private ValueAnimator plannerProgressAnimator;
     private final LinearLayout[] navTabs = new LinearLayout[5];
     private final ImageView[] navIcons = new ImageView[5];
     private AttendanceRail attendanceRail;
-    private TextView overviewGoal, courseSummary, decisionCourse, decisionLabel, decisionAction, plannerBaseline;
+    private TextView decisionCourse, decisionLabel, decisionAction;
     private String decisionCode = "";
     private final TextView[] navItems = new TextView[5];
 
     private ShuffleTextView headlineView;
     private TextView statusView, heroMessageView, captionView, targetHintView, rulerTargetLabel;
-    private TextView allCoursesFilter, focusCoursesFilter;
+    private TextView courseFilterPicker;
     private TextView coursesEmptyView;
     private TextView attendancePercentView, onTrackView, overviewEmptyView, targetView;
+    private TextView homeOverallPercent, homeOverallTarget, homeOverallMargin;
+    private ProgressBar homeOverallProgress;
     private TextView attendForecastView, skipForecastView, forecastStatusView;
     private LinearLayout attendForecastTile, skipForecastTile;
     private LinearLayout decisionFigures, decisionRulerLegend;
@@ -217,16 +240,15 @@ final class DashboardView extends FrameLayout {
     private View overviewCourseHeader;
     private LinearLayout overviewScheduleBlock, overviewWeekBlock, overviewAttendanceBlock, overviewExamSection;
     private LinearLayout overviewExamBlock;
-    private TextView overviewExamTitle, overviewExamWhen, overviewExamDate, overviewExamDetails, overviewExamType,
-            overviewExamSession, overviewExamFreshness, overviewScheduleFreshness;
+    private TextView overviewExamTitle, overviewExamWhen, overviewExamDate, overviewExamType,
+            overviewExamSession, overviewScheduleFreshness;
     private TextView overviewAttendanceTitle, overviewAttendanceCourse, overviewAttendanceStatus;
     private LinearLayout overviewScheduleRows;
-    private TextView overviewWeekMeta;
     private WeekPulseView overviewWeekPulse;
     private TextView projectionView, projectionStatusView, plannerCountView, plannerCurrentPercentView;
     private final java.util.Map<String, Float> previousCourseProgress = new java.util.HashMap<>();
     private TextView welcomeView;
-    private TextView homeDateView, homeWeekNumberView, homeWeekMonthView, homeTicketLabelView, homeEncouragementView;
+    private TextView homeDateView, homeWeekNumberView, homeWeekMonthView, homeTicketLabelView;
     private LinearLayout announcementList;
     private TextView announcementStatus;
     private TextView moreUpdatesLabel;
@@ -235,15 +257,14 @@ final class DashboardView extends FrameLayout {
     private int homeTicketDestination = 2;
     private final int linkInk;
     private boolean wasSyncing;
-    private TextView plannerFeedback, forecastLegend;
-    private ForecastPlotView forecastPlot;
+    private TextView plannerFeedback;
     private SeekBar forecastAmount;
     private TimetableTransitionView temporalFold;
-    private TextView scheduleUpdatedView, scheduleEmptyView, historyEmptyView;
+    private TextView scheduleUpdatedView, historyEmptyView;
     private LinearLayout scheduleEmptyPanel;
     private TextView scheduleEmptyTitle, scheduleEmptyDetail;
     private LinearLayout scheduleRows, historyRows, scheduleContent, historyContent;
-    private LinearLayout odOptions;
+    private TextView odToggle, plannerCurrentCountsView;
     private ScrollView odDetailsPage;
     private LinearLayout odDetailsRows;
     private TextView currentSemesterOdFilter, allOdFilter;
@@ -251,11 +272,9 @@ final class DashboardView extends FrameLayout {
     private int odDetailsReturnPage;
     private boolean showAllOd;
     private final Set<String> expandedOdRecords = new HashSet<>();
-    private TextView odNotice;
-    private final TextView[] odChips = new TextView[3];
     private int odMode;
-    private JellyRadioView coursesRadio, weekRadio, plannerRadio;
-    private boolean showingHistory = true;
+    private JellyRadioView plannerRadio;
+    private boolean showingHistory;
     private int historyLimit = 30;
     private boolean scheduleDirty = true;
     private boolean historyDirty = true;
@@ -266,9 +285,10 @@ final class DashboardView extends FrameLayout {
     private FrameLayout dashboardSyncButton;
     private State state = new State();
     private String query = "";
-    private boolean belowOnly;
+    private int courseFilter;
     private boolean plannerAttend;
     private int plannerCount = 1, plannerCourse;
+    private String plannerDefaultsKey = "";
     private int selectedPage;
     private LinearLayout academicsContent;
     private String selectedSemester = "";
@@ -276,14 +296,16 @@ final class DashboardView extends FrameLayout {
     private int swipeTouchSlop;
     private float swipeDownX, swipeDownY;
     private boolean swipeAllowed, swipingPages;
-
     DashboardView(Context context, Actions actions, AppPalette palette) {
         super(context);
         swipeTouchSlop = android.view.ViewConfiguration.get(context).getScaledTouchSlop();
         ThemeTypography typography = ThemeTypography.load(context, palette.themeIndex);
         uiTypeface = typography.body;
         uiBoldTypeface = typography.bodyBold;
+        compactTypeface = typography.compact;
+        editorialTypeface = typography.editorial;
         cyberpunk = "Night City 2077".equals(palette.name);
+        veyl = palette.themeIndex == AppPalette.VEYL;
         displayTypeface = typography.display;
         cyberpunkTypeface = uiBoldTypeface;
         this.actions = actions;
@@ -353,50 +375,33 @@ final class DashboardView extends FrameLayout {
     void update(State next) {
         if (next == null) return;
         state = next;
+        int selectedSemester = next.semesterKeys.indexOf(next.selectedSemesterKey);
+        String semesterTitle = selectedSemester >= 0 && selectedSemester < next.semesterLabels.size()
+                ? next.semesterLabels.get(selectedSemester) : "Current semester";
+        for (TextView picker : semesterPickers) picker.setText(semesterTitle + "  ▾");
         scheduleDirty = true;
         historyDirty = true;
         query = next.query == null ? query : next.query;
-        belowOnly = next.belowOnly;
+        courseFilter = next.courseFilter;
         if (headlineView == null) return;
         updateAnnouncements(next);
         String displayName = next.name == null ? "MyCamu student"
                 : next.name.trim().replaceAll("\\s+", " ").replaceAll("\\s+([,.;:!?])", "$1")
                         .replaceAll("\\.$", "");
-        String name = displayName.toUpperCase(Locale.ROOT);
-        String heroHeadline = name + ".\nYOU GOT THIS.";
+        String heroHeadline = displayName;
         SpannableString heroSpans = new SpannableString(heroHeadline);
-        heroSpans.setSpan(new android.text.style.ForegroundColorSpan(palette.highlight),
-                name.length(), name.length() + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        heroSpans.setSpan(new android.text.style.ForegroundColorSpan(palette.highlight),
-                heroHeadline.length() - 1, heroHeadline.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        headlineView.setShuffledText(heroSpans);
+        if (!veyl) {
+            headlineView.setShuffledText(heroSpans);
+        } else headlineView.setStaticText(heroSpans);
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
         String greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
         welcomeView.setText(greeting + ",");
         SimpleDateFormat broadcastDate = new SimpleDateFormat("EEE / dd MMM", Locale.ENGLISH);
         homeDateView.setText(broadcastDate.format(new Date()).toUpperCase(Locale.ROOT));
         // The physical calendar represents a real date, not a decorative week number.
-        long now = System.currentTimeMillis();
-        long eventAt = Long.MAX_VALUE;
-        String eventLabel = "TODAY";
         homeTicketDestination = 2;
-        for (ScheduleItem scheduled : next.timetable) {
-            if (!scheduled.cancelled && !scheduled.allDay && scheduled.startsAt >= now
-                    && scheduled.startsAt < eventAt) {
-                eventAt = scheduled.startsAt;
-                eventLabel = "NEXT CLASS";
-            }
-        }
-        boolean futureExam = next.upcomingExamAt > 0 && !next.upcomingExamTitle.isEmpty()
-                && (next.upcomingExamAt >= now || (!next.upcomingExamHasTime
-                && new SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(new Date(next.upcomingExamAt))
-                .equals(new SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(new Date(now)))));
-        if (futureExam && (eventAt == Long.MAX_VALUE || next.upcomingExamAt < eventAt)) {
-            eventAt = next.upcomingExamAt;
-            eventLabel = "EXAM DATE";
-            homeTicketDestination = 4;
-        }
-        Date displayedDate = new Date(eventAt == Long.MAX_VALUE ? now : eventAt);
+        String eventLabel = veyl ? "Today" : "TODAY";
+        Date displayedDate = new Date();
         homeTicketLabelView.setText(eventLabel);
         homeWeekNumberView.setText(new SimpleDateFormat("dd", Locale.ENGLISH).format(displayedDate));
         homeWeekMonthView.setText(new SimpleDateFormat("EEE · MMM", Locale.ENGLISH)
@@ -404,19 +409,13 @@ final class DashboardView extends FrameLayout {
         if (homeTicketView != null) {
             homeTicketView.setContentDescription(eventLabel + ", "
                     + new SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(displayedDate)
-                    + ". Open " + (homeTicketDestination == 4 ? "marks and exams" : "your week"));
+                    + ". Open your week");
         }
-        homeEncouragementView.setText("One class at a time. Your academic week, decoded.");
         String avatarLabel = next.initials == null || next.initials.isEmpty()
                 ? "R." : next.initials.substring(0, 1) + ".";
         for (TextView avatar : avatars) avatar.setText(avatarLabel);
         if (attendanceRail != null) attendanceRail.invalidate();
-        if (overviewGoal != null) overviewGoal.setText(next.target + "% target  ↗");
         if (rulerTargetLabel != null) rulerTargetLabel.setText(next.target + "% target");
-        if (courseSummary != null) {
-            courseSummary.setVisibility(next.rows.isEmpty() ? GONE : VISIBLE);
-            courseSummary.setText(next.courses + " courses  ·  " + next.below + " below target");
-        }
         boolean completedSync = wasSyncing && !next.syncing && next.syncSucceeded && !next.syncError && !next.sessionExpired;
         wasSyncing = next.syncing;
         statusView.setText(next.syncing ? "Checking your latest attendance…" : next.status);
@@ -426,7 +425,23 @@ final class DashboardView extends FrameLayout {
         }
         statusView.setTextColor(next.syncError || next.sessionExpired ? red
                 : next.syncSucceeded ? palette.syncSuccess : muted);
-        statusView.setContentDescription(next.syncError ? "Attendance refresh failed. " + next.status : next.status);
+        if (homeOverallPercent != null) {
+            boolean hasAttendance = next.overallPercent >= 0;
+            homeOverallPercent.setText(hasAttendance ? next.overallPercent + "%" : "—");
+            homeOverallPercent.setTextColor(hasAttendance && next.overallPercent < next.target ? red : ink);
+            homeOverallTarget.setText(hasAttendance ? "Target " + next.target + "%" : "Attendance pending");
+            homeOverallMargin.setText(hasAttendance
+                    ? Math.abs(next.overallPercent - next.target) + " points "
+                        + (next.overallPercent >= next.target ? "above" : "below") + " target"
+                    : "Waiting for MyCamu counts");
+            homeOverallMargin.setTextColor(hasAttendance && next.overallPercent < next.target ? red : palette.highlight);
+            homeOverallProgress.setProgress(Math.max(0, next.overallPercent));
+            homeOverallProgress.setContentDescription(hasAttendance
+                    ? "Overall attendance " + next.overallPercent + " percent, target " + next.target + " percent"
+                    : "Overall attendance pending");
+        }
+        statusView.setContentDescription(next.syncError ? "Attendance refresh failed. " + next.status
+                : next.partialSync ? next.status + ". " + next.partialSyncStatus : next.status);
         statusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         statusView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         heroMessageView.setText(next.heroMessage);
@@ -434,15 +449,17 @@ final class DashboardView extends FrameLayout {
         targetHintView.setText(next.targetHint);
         updateDecision();
         onTrackView.setText(next.onTrack + " of " + next.courses + " courses on target");
-        overviewCourseHeader.setVisibility(next.below > 0 ? VISIBLE : GONE);
+        overviewCourseHeader.setVisibility(next.below > 0 && !BuildConfig.MYCAMU_ONLY ? VISIBLE : GONE);
         courseLists[0].setVisibility(next.below > 0 ? VISIBLE : GONE);
         overviewEmptyView.setVisibility(next.below > 0 ? GONE : VISIBLE);
         overviewEmptyView.setTextColor(next.rows.isEmpty() ? muted : green);
-        overviewEmptyView.setText(next.rows.isEmpty() ? "Course attendance appears after your first sync."
-                : "You’re on track in all " + next.courses + " courses. Keep your " + next.target + "% target in sight.");
+        overviewEmptyView.setText(next.overallPercent < 0 ? "Course attendance appears after your first class is recorded."
+                : next.rows.stream().anyMatch(c -> !c.countsKnown || c.total <= 0)
+                    ? "Some courses are awaiting attendance records."
+                    : "You’re on track in all " + next.courses + " courses.");
         boolean hasClassStatus = !next.latestClassName.isEmpty() && !next.latestClassStatus.isEmpty();
-        overviewAttendanceBlock.setVisibility(hasClassStatus ? VISIBLE : GONE);
-        if (hasClassStatus) {
+        overviewAttendanceBlock.setVisibility(!BuildConfig.MYCAMU_ONLY && hasClassStatus ? VISIBLE : GONE);
+        if (!BuildConfig.MYCAMU_ONLY && hasClassStatus) {
             String statusLabel = "present".equals(next.latestClassStatus) ? "Present"
                     : "absent".equals(next.latestClassStatus) ? "Absent"
                     : "not_taken".equals(next.latestClassStatus) ? "Not marked yet" : "Unable to confirm";
@@ -456,7 +473,7 @@ final class DashboardView extends FrameLayout {
             overviewAttendanceStatus.setTextColor(statusColor);
             overviewAttendanceStatus.setBackground(shape(statusTint(statusColor), 9, 0));
         }
-        updateSyncIndicator(next.syncing, next.syncError || next.sessionExpired || next.partialSync, next.syncSucceeded);
+        updateSyncIndicator(next.syncing, next.syncError || next.sessionExpired, next.syncSucceeded);
         updateSearchFields();
         rebuildCourseRows();
         updatePlannerCourses();
@@ -473,8 +490,14 @@ final class DashboardView extends FrameLayout {
         for (Announcement item : next.announcements) if (!"dismissed".equals(item.readState) && !"read".equals(item.readState)) unread++;
         if (moreUpdatesLabel != null) moreUpdatesLabel.setText(unread > 0 ? "Updates · " + unread + " new" : "Updates");
         if (moreUpdatesDot != null) moreUpdatesDot.setVisibility(unread > 0 ? VISIBLE : GONE);
+        updateNavigation();
         if (announcementList == null || announcementStatus == null) return;
         announcementList.removeAllViews();
+        if (next.localOnly) {
+            announcementStatus.setText("LOCAL-ONLY EDITION");
+            addAnnouncementMessage("Developer announcements need an online Rollcall account and aren’t included in Rollcall V1.");
+            return;
+        }
         if (!next.cloudConfigured) {
             announcementStatus.setText("ACCOUNT NEEDED");
             addAnnouncementMessage("Sign in to your verified Rollcall account to receive developer updates.");
@@ -518,7 +541,7 @@ final class DashboardView extends FrameLayout {
             if (!"read".equals(item.readState)) {
                 TextView markRead = text("Mark read", 11, ink, Typeface.BOLD);
                 markRead.setGravity(Gravity.CENTER);
-                markRead.setMinHeight(dp(40));
+                markRead.setMinHeight(dp(48));
                 markRead.setPadding(dp(12), 0, dp(12), 0);
                 markRead.setBackground(shape(soft, 10, border));
                 markRead.setContentDescription("Mark announcement as read: " + item.title);
@@ -531,7 +554,7 @@ final class DashboardView extends FrameLayout {
             }
             TextView dismiss = text("Dismiss", 11, muted, Typeface.BOLD);
             dismiss.setGravity(Gravity.CENTER);
-            dismiss.setMinHeight(dp(40));
+                dismiss.setMinHeight(dp(48));
             dismiss.setPadding(dp(12), 0, dp(12), 0);
             dismiss.setBackground(shape(canvas, 10, border));
             dismiss.setContentDescription("Dismiss announcement: " + item.title);
@@ -560,26 +583,30 @@ final class DashboardView extends FrameLayout {
         String mycamu = state.sessionExpired ? "Sign-in expired · Saved data retained"
                 : state.syncing ? "Checking MyCamu → On this device"
                 : state.syncError ? "Refresh failed · Saved data retained"
-                : state.partialSync ? "Partial update · Check category times"
+                : state.partialSync ? "Attendance updated · timetable may be out of date"
                 : state.attendanceUpdatedAt > 0 ? "Attendance saved on this device" : "Not connected yet";
-        SyncPathView.Source[] sources = {
+        SyncPathView.Source mycamuSource =
             new SyncPathView.Source("MyCamu → Device", mycamu,
                 "Attendance: " + sourceTime(state.attendanceUpdatedAt)
                 + "\nTimetable: " + sourceTime(state.timetableUpdatedAt)
                 + "\nClass history: " + sourceTime(state.classMarksUpdatedAt)
                 + "\n" + state.status + (state.partialSync ? "\n" + state.partialSyncStatus : ""),
-                state.sessionExpired ? "Reconnect MyCamu" : "Refresh MyCamu", state.syncing),
-            new SyncPathView.Source("KCT / SDMS → Device", state.academicConnected ? "Connected · See saved category times" : "Connection not confirmed",
+                state.sessionExpired ? "Reconnect MyCamu" : "Refresh MyCamu", state.syncing);
+        SyncPathView.Source academicSource = new SyncPathView.Source("KCT / SDMS → Device", state.academicConnected ? "Connected · See saved category times" : "Connection not confirmed",
                 "Academic records: " + sourceTime(state.academicUpdatedAt)
                 + "\nExam schedule: " + sourceTime(state.examScheduleCheckedAt)
-                + "\n" + state.academicStatus + "\nMyCamu refresh does not confirm KCT freshness.", "Open KCT", false),
-            new SyncPathView.Source("Device → Cloud / Web", state.cloudConfigured ? "Upload not confirmed" : "Cloud not configured",
+                + "\n" + state.academicStatus + "\nMyCamu refresh does not confirm KCT freshness.", "Open KCT", false);
+        SyncPathView.Source cloudSource = new SyncPathView.Source("Device → Cloud / Web", state.cloudConfigured ? "Upload not confirmed" : "Cloud not configured",
                 "Local saves do not confirm a cloud upload. This screen has no server acknowledgement timestamp. "
-                + "The web displays a read-only snapshot after a successful upload.", "Account", false)
-        };
+                + "The web displays a read-only snapshot after a successful upload.", "Account", false);
+        SyncPathView.Source[] sources = state.localOnly
+                ? new SyncPathView.Source[]{mycamuSource}
+                : new SyncPathView.Source[]{mycamuSource, academicSource, cloudSource};
         SyncPathView diagram = new SyncPathView(getContext(), palette, uiTypeface, sources,
-                new Runnable[]{() -> { if (state.syncing) return; if (state.sessionExpired) actions.onPortal(); else actions.onSync(); },
-                        () -> actions.onAcademicsPortal(), () -> actions.onProfile()});
+                state.localOnly
+                        ? new Runnable[]{() -> { if (state.syncing) return; if (state.sessionExpired) actions.onPortal(); else actions.onSync(); }}
+                        : new Runnable[]{() -> { if (state.syncing) return; if (state.sessionExpired) actions.onPortal(); else actions.onSync(); },
+                                () -> actions.onAcademicsPortal(), () -> actions.onProfile()});
         ScrollView scroll = new ScrollView(getContext()); scroll.addView(diagram);
         new android.app.AlertDialog.Builder(getContext()).setTitle("Signal path").setView(scroll)
                 .setPositiveButton("Done", null).show();
@@ -616,13 +643,15 @@ final class DashboardView extends FrameLayout {
         buildCoursesPage();
         buildTimetablePage();
         buildLabPage();
-        buildAcademicsPage();
+        if (!BuildConfig.MYCAMU_ONLY) buildAcademicsPage();
         for (LinearLayout body : pageBodies) {
+            if (body == null) continue;
             View bottomSpace = new View(getContext());
             bottomSpace.setTag("rollcall-scroll-bottom-space");
             body.addView(bottomSpace, lp(1, dp(112)));
         }
         for (int i = 0; i < pageScrolls.length; i++) {
+            if (pageScrolls[i] == null) continue;
             pageScrolls[i].setVisibility(i == 0 ? VISIBLE : GONE);
             pages.addView(pageScrolls[i], new FrameLayout.LayoutParams(-1, -1));
         }
@@ -642,18 +671,19 @@ final class DashboardView extends FrameLayout {
         homeHeader.addView(topBar(true), lp(-1, dp(48)));
         body.addView(homeHeader, topLp(-1, -2, 0));
         LinearLayout heroCard = column();
-        heroCard.setPadding(dp(18), dp(18), dp(18), dp(16));
-        heroCard.setBackground(shape(surface, palette.cardRadius, border));
+        heroCard.setPadding(dp(14), dp(12), dp(14), dp(10));
+        heroCard.setBackground(veyl ? null : shape(surface, palette.cardRadius, border));
+        if (veyl) heroCard.setPadding(0, dp(8), 0, dp(8));
         LinearLayout transmission = row();
         transmission.setGravity(Gravity.CENTER_VERTICAL);
-        TextView transmissionLabel = label("YOUR ACADEMIC WEEK", 10, palette.highlight, Typeface.BOLD);
-        transmission.addView(transmissionLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        View dateSpacer = new View(getContext());
+        transmission.addView(dateSpacer, new LinearLayout.LayoutParams(0, 1, 1));
         homeDateView = text("THU / 12 NOV", 9, ink, Typeface.BOLD);
         homeDateView.setGravity(Gravity.CENTER);
         homeDateView.setPadding(dp(8), dp(6), dp(8), dp(6));
-        homeDateView.setBackground(shape(raisedSurface, 100, border));
+        homeDateView.setBackground(veyl ? null : shape(raisedSurface, 100, border));
         transmission.addView(homeDateView, lp(-2, -2));
-        heroCard.addView(transmission);
+        if (!veyl && !BuildConfig.MYCAMU_ONLY) heroCard.addView(transmission);
 
         LinearLayout identityRow = row();
         identityRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -662,20 +692,41 @@ final class DashboardView extends FrameLayout {
         welcomeView = text("Good afternoon,", 13, muted, Typeface.NORMAL);
         identity.addView(welcomeView);
         headlineView = new ShuffleTextView(getContext());
-        headlineView.setText("YOU GOT THIS.");
-        headlineView.setTextSize(25);
+        headlineView.setText("YOU'VE GOT THIS.");
+        headlineView.setTextSize(veyl ? 30 : 22);
         headlineView.setTextColor(ink);
         headlineView.setTypeface(displayTypeface);
-        headlineView.setLetterSpacing(-.07f);
-        headlineView.setMaxLines(4);
+        headlineView.setLetterSpacing(veyl ? -.02f : -.07f);
+        headlineView.setMaxLines(2);
         headlineView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         identity.addView(headlineView, topLp(-1, -2, 4));
-        homeEncouragementView = text("One class at a time. Your academic week, decoded.", 12, muted, Typeface.NORMAL);
-        homeEncouragementView.setMaxLines(3);
-        identity.addView(homeEncouragementView, topLp(-1, -2, 3));
         identityRow.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
-        identityRow.addView(homeWeekTicket(), lp(dp(82), dp(94)));
-        heroCard.addView(identityRow, topLp(-1, -2, 16));
+        identityRow.addView(homeWeekTicket(), lp(dp(72), dp(78)));
+        heroCard.addView(identityRow, topLp(-1, -2, veyl ? 0 : 4));
+
+        if (BuildConfig.MYCAMU_ONLY) {
+            View divider = new View(getContext());
+            divider.setBackgroundColor(border);
+            heroCard.addView(divider, topLp(-1, dp(1), 15));
+            LinearLayout totalLine = row();
+            totalLine.setGravity(Gravity.CENTER_VERTICAL);
+            homeOverallPercent = text("—", 36, ink, Typeface.BOLD);
+            homeOverallPercent.setIncludeFontPadding(false);
+            totalLine.addView(homeOverallPercent, new LinearLayout.LayoutParams(0, -2, 1));
+            homeOverallMargin = text("Waiting for MyCamu counts", 11, palette.highlight, Typeface.BOLD);
+            homeOverallMargin.setPadding(dp(9), dp(8), dp(9), dp(8));
+            homeOverallMargin.setBackground(shape(raisedSurface, 12, 0));
+            totalLine.addView(homeOverallMargin);
+            heroCard.addView(totalLine, topLp(-1, -2, 5));
+            homeOverallTarget = text("Attendance pending", 12, muted, Typeface.NORMAL);
+            heroCard.addView(homeOverallTarget, topLp(-1, -2, 4));
+            homeOverallProgress = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleHorizontal);
+            homeOverallProgress.setMax(100);
+            homeOverallProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(palette.button));
+            homeOverallProgress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(track));
+            heroCard.addView(homeOverallProgress, topLp(-1, dp(7), 11));
+        }
+
 
         LinearLayout syncLine = row();
         syncLine.setGravity(Gravity.CENTER_VERTICAL);
@@ -694,23 +745,16 @@ final class DashboardView extends FrameLayout {
         dashboardSyncButton.setContentDescription("Refresh attendance from MyCamu");
         dashboardSyncButton.setOnClickListener(v -> actions.onSync());
         syncLine.addView(dashboardSyncButton, lp(dp(48), dp(48)));
-        heroCard.addView(syncLine, topLp(-1, -2, 12));
+        heroCard.addView(syncLine, topLp(-1, -2, 4));
         addTop(body, animated(heroCard, "home-hero"), 8);
 
         courseLists[0] = column();
         LinearLayout summary = column();
-        summary.setPadding(dp(16), dp(14), dp(16), dp(14));
+        summary.setPadding(dp(20), dp(20), dp(20), dp(20));
         summary.setBackground(industrialSurface(surface, 20, border));
         LinearLayout summaryHeader = row();
-        summaryHeader.addView(label("NEXT CLASS", 11, lime, Typeface.BOLD),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        overviewGoal = text("75% target  ↗", 11, lime, Typeface.BOLD);
-        overviewGoal.setMinHeight(dp(44));
-        overviewGoal.setGravity(Gravity.CENTER_VERTICAL);
-        overviewGoal.setOnClickListener(v -> actions.onTarget());
-        summaryHeader.addView(overviewGoal);
         summary.addView(summaryHeader);
-        decisionCourse = text("Choose a course to begin", 16, ink, Typeface.BOLD);
+        decisionCourse = text("Choose a course to begin", 20, ink, Typeface.BOLD);
         decisionCourse.setMaxLines(2);
         decisionCourse.setEllipsize(android.text.TextUtils.TruncateAt.END);
         summary.addView(decisionCourse, topLp(-1, -2, 4));
@@ -722,7 +766,7 @@ final class DashboardView extends FrameLayout {
         decisionFigures = figures;
         LinearLayout current = column();
         current.setGravity(Gravity.CENTER_VERTICAL);
-        current.addView(label("CURRENT", 10, muted, Typeface.BOLD));
+        current.addView(label(veyl ? "Current" : "CURRENT", 10, muted, Typeface.BOLD));
         attendancePercentView = text("—", 34, ink, Typeface.BOLD);
         attendancePercentView.setLetterSpacing(-.055f);
         attendancePercentView.setIncludeFontPadding(false);
@@ -738,11 +782,11 @@ final class DashboardView extends FrameLayout {
         skipForecastView = (TextView) skipForecastTile.getChildAt(1);
         attendForecastTile.setOnClickListener(v -> selectForecast(true));
         skipForecastTile.setOnClickListener(v -> selectForecast(false));
-        summary.addView(figures, topLp(-1, -2, 8));
+        if (!BuildConfig.MYCAMU_ONLY) summary.addView(figures, topLp(-1, -2, 8));
         forecastStatusView = text("", 11, muted, Typeface.BOLD);
-        summary.addView(forecastStatusView, topLp(-1, -2, 8));
+        if (!BuildConfig.MYCAMU_ONLY) summary.addView(forecastStatusView, topLp(-1, -2, 8));
         attendanceRail = new AttendanceRail(getContext());
-        summary.addView(attendanceRail, topLp(-1, dp(20), 7));
+        if (!BuildConfig.MYCAMU_ONLY) summary.addView(attendanceRail, topLp(-1, dp(20), 7));
         LinearLayout rulerLegend = row();
         decisionRulerLegend = rulerLegend;
         TextView zero = text("0", 10, muted, Typeface.NORMAL);
@@ -754,36 +798,30 @@ final class DashboardView extends FrameLayout {
         rulerLegend.addView(zero, new LinearLayout.LayoutParams(0, -2, 1));
         rulerLegend.addView(half, new LinearLayout.LayoutParams(0, -2, 1));
         rulerLegend.addView(rulerTargetLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        summary.addView(rulerLegend, topLp(-1, -2, 1));
+        if (!BuildConfig.MYCAMU_ONLY) summary.addView(rulerLegend, topLp(-1, -2, 1));
         targetHintView = text("", 12, muted, Typeface.NORMAL);
-        summary.addView(targetHintView, topLp(-1, -2, 8));
+        if (!BuildConfig.MYCAMU_ONLY) summary.addView(targetHintView, topLp(-1, -2, 8));
         onTrackView = text("", 11, muted, Typeface.NORMAL);
         onTrackView.setVisibility(GONE);
-        summary.addView(onTrackView, topLp(-1, -2, 6));
+        if (!BuildConfig.MYCAMU_ONLY) summary.addView(onTrackView, topLp(-1, -2, 6));
         decisionAction = text("Plan this course  →", 13, labBadgeForeground, Typeface.BOLD);
-        decisionAction.setGravity(Gravity.CENTER);
+        decisionAction.setGravity(BuildConfig.MYCAMU_ONLY ? Gravity.RIGHT | Gravity.CENTER_VERTICAL : Gravity.CENTER);
         decisionAction.setMinHeight(dp(48));
-        decisionAction.setBackground(shape(labBadgeBackground, 12, 0));
+        if (BuildConfig.MYCAMU_ONLY) decisionAction.setTextColor(palette.highlight);
+        else decisionAction.setBackground(shape(labBadgeBackground, 12, 0));
         decisionAction.setOnClickListener(v -> {
             if (state.sessionExpired) actions.onPortal();
             else actions.onSync();
         });
         setTactileFeedback(decisionAction);
-        summary.addView(decisionAction, topLp(-1, -2, 14));
+        summary.addView(decisionAction, topLp(-1, -2, 8));
         // Keep the interactive next-class forecast below the primary Home content.
 
         overviewExamSection = column();
-        LinearLayout radarHeading = row();
-        radarHeading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView radarTitle = text("On your radar", 21, ink, Typeface.BOLD);
-        radarTitle.setTypeface(displayTypeface, Typeface.BOLD);
-        radarHeading.addView(radarTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        radarHeading.addView(label("01 / EXAM", 10, amber, Typeface.BOLD));
-        overviewExamSection.addView(radarHeading);
         overviewExamBlock = column();
-        overviewExamBlock.setPadding(dp(16), dp(14), dp(16), dp(14));
+        overviewExamBlock.setPadding(dp(16), dp(12), dp(16), dp(12));
         overviewExamBlock.setBackground(industrialSurface(surface, 16, border));
-        overviewExamBlock.addView(label("● UPCOMING EXAM", 10, amber, Typeface.BOLD));
+        overviewExamBlock.addView(label("UPCOMING EXAM", 10, amber, Typeface.BOLD));
         overviewExamTitle = text("", 17, ink, Typeface.BOLD);
         overviewExamTitle.setMaxLines(4);
         overviewExamTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -815,44 +853,38 @@ final class DashboardView extends FrameLayout {
         examDateParams.leftMargin = dp(8);
         examTiming.addView(overviewExamDate, examDateParams);
         overviewExamBlock.addView(examTiming, topLp(-1, -2, 8));
-        overviewExamDetails = text("", 11, muted, Typeface.NORMAL);
-        overviewExamDetails.setMaxLines(2);
-        overviewExamDetails.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        overviewExamBlock.addView(overviewExamDetails, topLp(-1, -2, 3));
-        overviewExamFreshness = text("", 10, muted, Typeface.NORMAL);
-        overviewExamBlock.addView(overviewExamFreshness, topLp(-1, -2, 7));
         overviewExamBlock.setVisibility(GONE);
         overviewExamSection.addView(overviewExamBlock, topLp(-1, -2, 8));
-        addTop(body, overviewExamSection, 12);
+        if (!BuildConfig.MYCAMU_ONLY) addTop(body, overviewExamSection, 8);
 
         overviewScheduleBlock = column();
-        overviewScheduleBlock.addView(overviewSectionHeader("Next up", "Week", () -> showPage(2)));
         overviewScheduleFreshness = text("", 10, muted, Typeface.NORMAL);
         overviewScheduleBlock.addView(overviewScheduleFreshness, topLp(-1, -2, 3));
         overviewScheduleRows = column();
         overviewScheduleBlock.addView(overviewScheduleRows, topLp(-1, -2, 8));
         overviewScheduleBlock.setVisibility(GONE);
-        addTop(body, overviewScheduleBlock, 12);
+        if (!BuildConfig.MYCAMU_ONLY) addTop(body, overviewScheduleBlock, 8);
 
-        addTop(body, overviewSectionHeader("Next class", "What if?", () -> showPage(3)), 12);
-        addTop(body, summary, 4);
+        addTop(body, summary, 8);
 
         overviewWeekBlock = column();
-        overviewWeekBlock.addView(overviewSectionHeader("This week", "Full week", () -> showPage(2)));
-        overviewWeekMeta = text("Sync MyCamu to map your timetable.", 12, muted, Typeface.NORMAL);
-        overviewWeekBlock.addView(overviewWeekMeta, topLp(-1, -2, 2));
+        TextView fullWeek = text("Full week  ↗", 10, linkInk, Typeface.BOLD);
+        fullWeek.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        fullWeek.setMinHeight(dp(48));
+        fullWeek.setOnClickListener(v -> showPage(2));
+        overviewWeekBlock.addView(fullWeek, lp(-1, dp(48)));
         overviewWeekPulse = new WeekPulseView(getContext());
         overviewWeekPulse.setContentDescription("Weekly timetable preview. Open the full week schedule");
         overviewWeekPulse.setOnClickListener(v -> showPage(2));
         overviewWeekBlock.addView(overviewWeekPulse, topLp(-1, weekPulseHeight(), 2));
         overviewWeekBlock.setVisibility(GONE);
-        addTop(body, overviewWeekBlock, 12);
+        addTop(body, overviewWeekBlock, 8);
 
         overviewAttendanceBlock = column();
-        overviewAttendanceBlock.setPadding(dp(12), dp(9), dp(12), dp(9));
+        overviewAttendanceBlock.setPadding(dp(16), dp(10), dp(16), dp(10));
         overviewAttendanceBlock.setBackground(industrialSurface(surface, 12, border));
         overviewAttendanceBlock.setElevation(dp(1));
-        overviewAttendanceTitle = label("LAST CLASS", 11, muted, Typeface.BOLD);
+        overviewAttendanceTitle = label(veyl ? "Last class" : "LAST CLASS", 11, muted, Typeface.BOLD);
         overviewAttendanceBlock.addView(overviewAttendanceTitle);
         LinearLayout latestClassRow = row();
         latestClassRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -866,17 +898,12 @@ final class DashboardView extends FrameLayout {
         latestClassRow.addView(overviewAttendanceStatus, lp(-2, -2));
         overviewAttendanceBlock.addView(latestClassRow, topLp(-1, -2, 3));
         overviewAttendanceBlock.setVisibility(GONE);
-        overviewAttendanceBlock.setOnClickListener(v -> { showingHistory = true; showPage(2); pageScrolls[2].scrollTo(0, 0); });
+        overviewAttendanceBlock.setOnClickListener(v -> { showPage(2); showingHistory = true; updateTimetable(); pageScrolls[2].scrollTo(0, 0); });
         overviewAttendanceBlock.setContentDescription("Latest class attendance. Open attendance history");
-        addTop(body, overviewAttendanceBlock, 8);
+        if (!BuildConfig.MYCAMU_ONLY) addTop(body, overviewAttendanceBlock, 16);
 
-        TextView dataSources = text("Data sources & sync  →", 13, linkInk, Typeface.BOLD);
-        dataSources.setMinHeight(dp(48)); dataSources.setGravity(Gravity.CENTER_VERTICAL);
-        dataSources.setOnClickListener(v -> openSignalPath());
-        addTop(body, dataSources, 8);
-
-        overviewCourseHeader = overviewSectionHeader("Needs attention", "All courses", () -> showPage(1));
-        addTop(body, overviewCourseHeader, 12);
+        overviewCourseHeader = overviewSectionHeader("", "View courses", () -> showPage(1));
+        addTop(body, overviewCourseHeader, 8);
         body.addView(courseLists[0], lp(-1, -2));
         overviewEmptyView = text("", 12, green, Typeface.BOLD);
         addTop(body, overviewEmptyView, 6);
@@ -909,12 +936,14 @@ final class DashboardView extends FrameLayout {
 
     private void buildCoursesPage() {
         LinearLayout body = newPage(1);
-        addTop(body, heading("02 / YOUR PROGRESS", "Courses", "Attendance, stripped down to what matters. Can miss. Must attend. No guessing."), 18);
-        courseSummary = text("", 12, muted, Typeface.NORMAL);
-        addTop(body, courseSummary, 0);
+        TextView coursePageTitle = text("Courses", veyl ? 28 : 35, ink, Typeface.BOLD);
+        coursePageTitle.setTypeface(editorialTypeface, Typeface.BOLD);
+        coursePageTitle.setLetterSpacing(-.015f);
+        addTop(body, coursePageTitle, 18);
+        addTop(body, semesterPicker(), 8);
         coursesSearch = searchField("Search by subject or code");
-        addTop(body, coursesSearch, 8);
-        addTop(body, filters(), 6);
+        addTop(body, coursesSearch, 12);
+        addTop(body, filters(), 20);
         courseLists[1] = column();
         body.addView(courseLists[1], lp(-1, -2));
         coursesEmptyView = text("", 13, muted, Typeface.NORMAL);
@@ -929,17 +958,37 @@ final class DashboardView extends FrameLayout {
 
     private void buildLabPage() {
         LinearLayout body = newPage(3);
-        addTop(body, heading("04 / SCENARIO LAB", "What if?", "Try the possibilities. Your attendance records never change."), 18);
-        addTop(body, plannerCard(), 2);
+        addTop(body, heading("04 / SCENARIO LAB", "What if?", ""), 18);
+        addTop(body, leaveAtlasEntry(), 8);
+        addTop(body, plannerCard(), 14);
         addTop(body, targetCard(), 12);
-        addTop(body, text("This is an estimate based on your latest MyCamu counts. It does not change your attendance record.",
-                11, muted, Typeface.NORMAL), 12);
         addBottom(body, 24);
+    }
+
+    private View leaveAtlasEntry() {
+        LinearLayout card = new LinearLayout(getContext());
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(14), dp(14));
+        card.setBackground(industrialSurface(surface, 16, border));
+        LinearLayout copy = column();
+        copy.addView(text("Leave Planner", 17, ink, Typeface.BOLD));
+        card.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView action = text(veyl ? "Plan" : "PLAN  →", 11, veyl ? palette.highlight : palette.button, Typeface.BOLD);
+        action.setGravity(Gravity.CENTER);
+        action.setMinWidth(dp(78));
+        action.setMinHeight(dp(48));
+        card.addView(action, lp(-2, -2));
+        card.setContentDescription("Leave Planner. Plan dates and view their possible attendance impact.");
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> LeaveAtlasDialog.show(getContext(), palette, state, () -> actions.onSync()));
+        return card;
     }
 
     private void buildAcademicsPage() {
         LinearLayout body = newPage(4);
-        addTop(body, heading("05 / ACADEMICS", "The numbers", "Your marks and academic story, at a glance."), 18);
+        addTop(body, heading("05 / ACADEMICS", "The numbers", ""), 18);
         academicsContent = column();
         body.addView(academicsContent, lp(-1, -2));
         addBottom(body, 24);
@@ -1119,91 +1168,92 @@ final class DashboardView extends FrameLayout {
     }
 
     private void addInternalMarks(State next) {
-        addTop(academicsContent, text("Internal assessments", 20, ink, Typeface.BOLD), 12);
+        addTop(academicsContent, text("Internal marks", 20, ink, Typeface.BOLD), 12);
         LinearLayout card = column();
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
         card.setBackground(industrialSurface(surface, 18, border));
         List<InternalMark> rows = next.internalMarks == null ? Collections.emptyList() : next.internalMarks;
         if (rows.isEmpty()) {
-            card.addView(text("No internal marks synced", 15, ink, Typeface.BOLD));
-            TextView detail = text("KCT lists internal marks in its student portal, but Rollcall has no verified student-facing data feed for them yet. Semester results remain available below.",
-                    12, muted, Typeface.NORMAL);
-            detail.setLineSpacing(dp(2), 1f);
-            card.addView(detail, topLp(-1, -2, 6));
+            card.addView(text("No internal marks yet", 15, ink, Typeface.BOLD));
+            card.addView(text("Sign in to KCT and open Internal Marks.", 12, muted, Typeface.NORMAL), topLp(-1, -2, 6));
             TextView open = text("Open KCT portal  →", 13, palette.highlight, Typeface.BOLD);
             open.setGravity(Gravity.CENTER_VERTICAL);
-            open.setMinHeight(dp(44));
+            open.setMinHeight(dp(48));
             open.setOnClickListener(v -> actions.onAcademicsPortal());
             setTactileFeedback(open);
             card.addView(open, topLp(-1, -2, 4));
+            academicsContent.addView(card, lp(-1, -2));
         } else {
-            for (InternalMark mark : rows) {
-                LinearLayout row = row();
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                LinearLayout copy = column();
-                copy.addView(text(mark.course, 13, ink, Typeface.BOLD));
-                String subtitle = (mark.semester.isEmpty() ? "" : mark.semester + " · ") + mark.assessment
-                        + (mark.date.isEmpty() ? "" : " · " + mark.date);
-                copy.addView(text(subtitle, 11, muted, Typeface.NORMAL), topLp(-1, -2, 2));
-                row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-                String value = mark.scoreAvailable
-                        ? String.format(Locale.getDefault(), "%.1f / %.1f", mark.score, mark.maximum)
-                        : mark.status.substring(0, 1).toUpperCase(Locale.ROOT) + mark.status.substring(1);
-                row.addView(text(value, 13, mark.scoreAvailable ? palette.highlight : muted, Typeface.BOLD));
-                card.addView(row, topLp(-1, -2, 6));
+            academicsContent.addView(text("KCT assessment scores", 12, muted, Typeface.NORMAL), topLp(-1, -2, 0));
+            long importedAt = 0;
+            for (InternalMark mark : rows) importedAt = Math.max(importedAt, mark.lastSyncedAt);
+            if (importedAt > 0) academicsContent.addView(
+                    text("Last imported from KCT " + relativeAge(importedAt), 11, muted, Typeface.NORMAL),
+                    topLp(-1, -2, 4));
+            Map<String, List<InternalMarkSeries.CourseScore>> chartData = InternalMarkSeries.bySemester(rows);
+            for (Map.Entry<String, List<InternalMark>> entry : marksBySemester(rows).entrySet()) {
+                LinearLayout semester = column();
+                semester.setPadding(dp(14), dp(14), dp(14), dp(14));
+                semester.setBackground(industrialSurface(surface, 18, border));
+                semester.addView(text(AcademicRecords.semesterTitle(entry.getKey()), 16, ink, Typeface.BOLD));
+                List<InternalMarkSeries.CourseScore> courseScores = chartData.get(entry.getKey());
+                if (courseScores != null && courseScores.size() >= 3) {
+                    SemesterRadarView radar = new SemesterRadarView(getContext(), courseScores, palette.highlight, border, muted);
+                    semester.addView(radar, topLp(-1, -2, 4));
+                }
+                for (InternalMark mark : entry.getValue()) {
+                    LinearLayout item = row();
+                    item.setGravity(Gravity.CENTER_VERTICAL);
+                    LinearLayout copy = column();
+                    copy.addView(text(mark.course, 13, ink, Typeface.BOLD));
+                    copy.addView(text(mark.assessment, 11, muted, Typeface.NORMAL), topLp(-1, -2, 2));
+                    item.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+                    String value = mark.scoreAvailable
+                            ? String.format(Locale.getDefault(), "%.1f / %.1f", mark.score, mark.maximum)
+                            : mark.status.substring(0, 1).toUpperCase(Locale.ROOT) + mark.status.substring(1);
+                    item.addView(text(value, 13, mark.scoreAvailable ? palette.highlight : muted, Typeface.BOLD));
+                    semester.addView(item, topLp(-1, -2, 7));
+                }
+                if (courseScores == null || courseScores.size() < 3)
+                    semester.addView(text("Radar needs at least three courses; scores are listed above.", 11, muted, Typeface.NORMAL), topLp(-1, -2, 7));
+                academicsContent.addView(semester, topLp(-1, -2, 10));
             }
         }
-        academicsContent.addView(card, lp(-1, -2));
+    }
+
+    private Map<String, List<InternalMark>> marksBySemester(List<InternalMark> marks) {
+        java.util.TreeMap<String, List<InternalMark>> grouped = new java.util.TreeMap<>((a, b) ->
+                Integer.compare(AcademicRecords.semesterNumber(b), AcademicRecords.semesterNumber(a)));
+        for (InternalMark mark : marks) {
+            if (mark == null || mark.semester.isEmpty()) continue;
+            grouped.computeIfAbsent(mark.semester, ignored -> new ArrayList<>()).add(mark);
+        }
+        return grouped;
     }
 
     private void buildTimetablePage() {
         LinearLayout body = newPage(2);
-        addTop(body, heading("03 / TIME & ATTENDANCE", "Your week", "Every class. Every record. In one place."), 18);
+        TextView weekPageTitle = text("Your week", veyl ? 28 : 35, ink, Typeface.BOLD);
+        weekPageTitle.setTypeface(editorialTypeface, Typeface.BOLD);
+        weekPageTitle.setLetterSpacing(-.015f);
+        addTop(body, weekPageTitle, 18);
         scheduleUpdatedView = text("Waiting for MyCamu timetable", 11, muted, Typeface.NORMAL);
 
-        weekRadio = new JellyRadioView(getContext(), new String[]{"SCHEDULE", "ATTENDANCE"},
-                showingHistory ? 1 : 0, hero, soft, heroText, muted, uiBoldTypeface);
-        weekRadio.onSelection(index -> { showingHistory = index == 1; updateTimetable(); });
-        addTop(body, weekRadio, 10);
-        addTop(body, scheduleUpdatedView, 8);
-
         scheduleContent = column();
-        body.addView(scheduleContent, topLp(-1, -2, 10));
-        LinearLayout weekHeading = row();
-        weekHeading.setGravity(Gravity.CENTER_VERTICAL);
-        weekHeading.addView(text("This week", 16, ink, Typeface.BOLD), new LinearLayout.LayoutParams(0, -2, 1));
-        scheduleContent.addView(weekHeading);
+        body.addView(scheduleContent, topLp(-1, -2, 8));
         scheduleRows = column();
         temporalFold = new TimetableTransitionView(getContext(), palette, uiTypeface);
-        scheduleContent.addView(scheduleRows, topLp(-1, -2, 24));
+        scheduleContent.addView(scheduleRows, topLp(-1, -2, 14));
         scheduleEmptyPanel = column();
         scheduleEmptyPanel.setPadding(dp(18), dp(17), dp(18), dp(14));
-        scheduleEmptyPanel.setMinimumHeight(dp(205));
         scheduleEmptyPanel.setBackground(shape(surface, 16, border));
-        scheduleEmptyPanel.addView(label("THE WEEK / LIVE SCHEDULE", 9, palette.ink, Typeface.BOLD));
         scheduleEmptyTitle = text("NO CLASSES\nON YOUR\nSCHEDULE.", 24, ink, Typeface.BOLD);
         scheduleEmptyTitle.setLineSpacing(0f, .92f);
         scheduleEmptyPanel.addView(scheduleEmptyTitle, topLp(-1, -2, 12));
         scheduleEmptyDetail = text("Your connected timetable will appear here when classes are scheduled.", 13, muted, Typeface.NORMAL);
-        scheduleEmptyDetail.setMaxLines(2);
+        scheduleEmptyDetail.setMaxLines(3);
         scheduleEmptyDetail.setLineSpacing(dp(2), 1f);
         scheduleEmptyPanel.addView(scheduleEmptyDetail, topLp(-1, -2, 8));
-        scheduleEmptyView = text("Refresh timetable  →", 11, palette.buttonText, Typeface.BOLD);
-        scheduleEmptyView.setGravity(Gravity.CENTER);
-        scheduleEmptyView.setMinHeight(dp(44));
-        scheduleEmptyView.setBackground(shape(palette.button, 9, 0));
-        scheduleEmptyView.setTextColor(palette.buttonText);
-        scheduleEmptyPanel.addView(scheduleEmptyView, topLp(-1, -2, 10));
-        scheduleEmptyView.setFocusable(true);
-        scheduleEmptyView.setClickable(true);
-        scheduleEmptyView.setOnClickListener(v -> {
-            if (state.sessionExpired) actions.onPortal(); else actions.onSync();
-        });
-        scheduleEmptyView.setContentDescription("Sync timetable from MyCamu");
-        scheduleEmptyPanel.setFocusable(true);
-        scheduleEmptyPanel.setOnClickListener(v -> {
-            if (state.sessionExpired) actions.onPortal(); else actions.onSync();
-        });
         addTop(scheduleContent, scheduleEmptyPanel, 14);
 
         historyContent = column();
@@ -1219,9 +1269,9 @@ final class DashboardView extends FrameLayout {
         leaveAndOd.setMinHeight(dp(48));
         leaveAndOd.setOnClickListener(v -> { showAllOd = false; openOdDetails(); });
         setTactileFeedback(leaveAndOd);
-        historyContent.addView(leaveAndOd, topLp(-1, -2, 4));
+        historyContent.addView(leaveAndOd, topLp(-1, -2, 8));
         historyRows = column();
-        historyContent.addView(historyRows, topLp(-1, -2, 6));
+        historyContent.addView(historyRows, topLp(-1, -2, 8));
         historyEmptyView = text("Go to Home and tap refresh to load attendance history.", 12, muted, Typeface.NORMAL);
         historyEmptyView.setPadding(dp(12), dp(12), dp(12), dp(12));
         historyEmptyView.setMinHeight(dp(48));
@@ -1234,8 +1284,35 @@ final class DashboardView extends FrameLayout {
             if (state.sessionExpired) actions.onPortal(); else actions.onSync();
         });
         historyEmptyView.setContentDescription("Sync attendance history from MyCamu");
-        addTop(historyContent, historyEmptyView, 4);
+        addTop(historyContent, historyEmptyView, 8);
+        addBottom(historyContent, 96);
         addBottom(body, 24);
+    }
+
+    private TextView semesterPicker() {
+        TextView picker = text("Current semester  ▾", 13, ink, Typeface.BOLD);
+        picker.setMinHeight(dp(48));
+        picker.setGravity(Gravity.CENTER_VERTICAL);
+        picker.setBackground(shape(soft, 12, border));
+        picker.setPadding(dp(14), 0, dp(14), 0);
+        picker.setContentDescription("Choose course semester");
+        picker.setOnClickListener(v -> {
+            if (state.semesterKeys.isEmpty()) return;
+            android.widget.PopupMenu menu = new android.widget.PopupMenu(getContext(), picker);
+            for (int index = 0; index < state.semesterKeys.size(); index++) {
+                menu.getMenu().add(0, index, index, state.semesterLabels.get(index))
+                        .setCheckable(true)
+                        .setChecked(state.semesterKeys.get(index).equals(state.selectedSemesterKey));
+            }
+            menu.setOnMenuItemClickListener(item -> {
+                actions.onSemester(state.semesterKeys.get(item.getItemId()));
+                return true;
+            });
+            menu.show();
+        });
+        setTactileFeedback(picker);
+        semesterPickers.add(picker);
+        return picker;
     }
 
     private View legendItem(String title, int color) {
@@ -1253,11 +1330,11 @@ final class DashboardView extends FrameLayout {
     private View overviewSectionHeader(String title, String action, Runnable onAction) {
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView heading = text(cyberpunk ? title.toUpperCase(Locale.ROOT) : title, 21, ink, Typeface.BOLD);
-        heading.setTypeface(displayTypeface);
-        heading.setLetterSpacing(cyberpunk ? .04f : -.065f);
+        TextView heading = text(cyberpunk ? title.toUpperCase(Locale.ROOT) : title, veyl ? 18 : 21, ink, Typeface.BOLD);
+        heading.setTypeface(editorialTypeface);
+        heading.setLetterSpacing(veyl ? -.015f : cyberpunk ? .04f : -.065f);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView button = text(action.toUpperCase(Locale.ROOT) + "  ↗", 10, linkInk, Typeface.BOLD);
+        TextView button = text(veyl ? action : action.toUpperCase(Locale.ROOT) + "  ↗", veyl ? 12 : 10, linkInk, Typeface.BOLD);
         button.setGravity(Gravity.CENTER);
         button.setMinWidth(dp(48));
         button.setMinHeight(dp(48));
@@ -1275,20 +1352,16 @@ final class DashboardView extends FrameLayout {
         boolean upcomingExam = hasUpcomingExam(state);
         overviewScheduleBlock.setVisibility(nextItem != null || !upcomingExam ? VISIBLE : GONE);
         overviewWeekBlock.setVisibility(VISIBLE);
+        boolean hasFreshnessIssue = state.timetableLoaded && nextItem != null
+                && (!state.timetableCoverageKnown || state.syncError || state.partialSync);
+        overviewScheduleFreshness.setVisibility(hasFreshnessIssue ? VISIBLE : GONE);
         overviewScheduleFreshness.setText(state.timetableLoaded
-                ? (state.syncError ? "Saved timetable · updated " : "Timetable updated ")
+                ? (!state.timetableCoverageKnown ? "Saved timetable · may be out of date · updated "
+                    : state.syncError ? "Saved timetable · updated " : "Timetable updated ")
                         + relativeAge(state.timetableUpdatedAt)
                 : state.syncError ? "Timetable unavailable · refresh failed" : "Timetable not synced yet");
-        overviewScheduleFreshness.setTextColor(state.syncError ? red : muted);
-        int total = overviewWeekPulse.setSchedule(state.timetable);
-        int campusDays = 0;
-        for (int count : overviewWeekPulse.counts) if (count > 0) campusDays++;
-        String todayLabel = new SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(new Date());
-        overviewWeekMeta.setText(!state.timetableLoaded ? "Today · " + todayLabel + " · timetable updates after sync."
-                : state.timetable.isEmpty() ? "Today · " + todayLabel + " · no classes scheduled."
-                : total == 0 ? "Today · " + todayLabel + " · no class periods mapped this week."
-                : "Today · " + todayLabel + " · " + total + (total == 1 ? " class" : " classes")
-                + " across " + campusDays + (campusDays == 1 ? " day" : " days"));
+        overviewScheduleFreshness.setTextColor(state.syncError ? red : state.partialSync ? amber : muted);
+        overviewWeekPulse.setSchedule(state.timetable);
         if (nextItem == null) {
             if (!upcomingExam) addOverviewAgendaEmptyState();
             return;
@@ -1319,14 +1392,6 @@ final class DashboardView extends FrameLayout {
         title.setMaxLines(2);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         copy.addView(title);
-        String subtitle = nextItem.code;
-        if (!nextItem.details.isEmpty()) subtitle += (subtitle.isEmpty() ? "" : "  ·  ") + nextItem.details;
-        if (!subtitle.isEmpty()) {
-            TextView detail = text(subtitle, 10, muted, Typeface.NORMAL);
-            detail.setMaxLines(1);
-            detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            copy.addView(detail, topLp(-1, -2, 2));
-        }
         line.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         line.setContentDescription("Next class: " + nextItem.name + ", " + when + " at " + time);
         line.setOnClickListener(v -> showPage(2));
@@ -1340,11 +1405,10 @@ final class DashboardView extends FrameLayout {
     }
 
     private void addOverviewAgendaEmptyState() {
-        boolean timetableChecked = state.timetableLoaded && state.timetableUpdatedAt > 0;
-        boolean examsChecked = state.examScheduleCheckedAt > 0;
+        boolean timetableChecked = state.timetableLoaded && state.timetableCoverageKnown && state.timetableUpdatedAt > 0;
+        boolean examsChecked = BuildConfig.MYCAMU_ONLY || state.examScheduleCheckedAt > 0;
         boolean allSourcesChecked = timetableChecked && examsChecked;
         LinearLayout empty = column();
-        empty.setPadding(dp(16), dp(12), dp(16), dp(12));
         empty.setBackground(industrialSurface(surface, 16, border));
         String title;
         String detail;
@@ -1352,22 +1416,49 @@ final class DashboardView extends FrameLayout {
             title = allSourcesChecked ? "No upcoming items in saved schedule" : "Schedule refresh failed";
             detail = allSourcesChecked
                     ? "Showing the last checked schedule · timetable updated " + relativeAge(state.timetableUpdatedAt)
+                    : BuildConfig.MYCAMU_ONLY
+                    ? "Rollcall couldn’t verify your latest class schedule. Retry when your connection is ready."
                     : "Rollcall couldn’t verify your latest class or exam schedule. Retry when your connection is ready.";
         } else if (allSourcesChecked) {
             title = "Nothing scheduled";
-            detail = "No upcoming classes or exams. Timetable updated " + relativeAge(state.timetableUpdatedAt)
-                    + " · exams checked " + relativeAge(state.examScheduleCheckedAt) + ".";
+            detail = "";
         } else {
             title = "Schedule isn’t available yet";
             detail = !timetableChecked && !examsChecked ? "Sync MyCamu and KCT to check classes and exams."
-                    : !timetableChecked ? "Your class timetable hasn’t synced yet."
+                    : !timetableChecked ? ""
                     : "Your exam schedule hasn’t been checked yet.";
         }
-        empty.addView(text(title, 15, ink, Typeface.BOLD));
-        TextView explanation = text(detail, 12, muted, Typeface.NORMAL);
-        explanation.setLineSpacing(dp(2), 1f);
-        empty.addView(explanation, topLp(-1, -2, 4));
-        if (!allSourcesChecked || state.syncError) {
+        boolean compactUnavailable = !state.syncError && !allSourcesChecked && detail.isEmpty()
+                && (!timetableChecked || !examsChecked) && (timetableChecked || examsChecked);
+        empty.setPadding(dp(16), compactUnavailable ? dp(8) : dp(12), dp(16),
+                compactUnavailable ? dp(8) : dp(12));
+        TextView titleView = text(title, 15, ink, Typeface.BOLD);
+        if (compactUnavailable) {
+            LinearLayout line = row();
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            titleView.setMaxLines(2);
+            titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            line.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView retry = text("Refresh  →", 12, palette.highlight, Typeface.BOLD);
+            retry.setGravity(Gravity.CENTER);
+            retry.setMinHeight(dp(48));
+            retry.setPadding(dp(8), 0, 0, 0);
+            retry.setContentDescription("Refresh schedule");
+            retry.setOnClickListener(v -> {
+                if (state.sessionExpired) actions.onPortal(); else actions.onSync();
+            });
+            setTactileFeedback(retry);
+            line.addView(retry, lp(-2, dp(44)));
+            empty.addView(line, lp(-1, -2));
+        } else {
+            empty.addView(titleView);
+        }
+        if (!compactUnavailable && !detail.isEmpty()) {
+            TextView explanation = text(detail, 12, muted, Typeface.NORMAL);
+            explanation.setLineSpacing(dp(2), 1f);
+            empty.addView(explanation, topLp(-1, -2, 4));
+        }
+        if (!compactUnavailable && (!allSourcesChecked || state.syncError)) {
             TextView retry = text("Refresh schedule  →", 12, palette.highlight, Typeface.BOLD);
             retry.setGravity(Gravity.CENTER_VERTICAL);
             retry.setMinHeight(dp(44));
@@ -1428,24 +1519,10 @@ final class DashboardView extends FrameLayout {
         String countdown = daysUntil == 0 ? "Today" : daysUntil == 1 ? "Tomorrow" : "In " + daysUntil + " days";
         overviewExamWhen.setText(countdown);
         overviewExamDate.setText(format.format(new Date(next.upcomingExamAt)));
-        String details = next.upcomingExamCode;
-        if (!next.upcomingExamDetails.isEmpty())
-            details += (details.isEmpty() ? "" : " · ") + next.upcomingExamDetails;
-        overviewExamDetails.setText(details);
-        overviewExamDetails.setVisibility(details.isEmpty() ? GONE : VISIBLE);
-        String examFreshness = next.examScheduleCheckedAt > 0
-                ? "Exams checked " + relativeAge(next.examScheduleCheckedAt)
-                : "Exam check time unavailable";
-        String timetableFreshness = next.timetableLoaded
-                ? (next.syncError ? "saved timetable updated " : "timetable updated ")
-                        + relativeAge(next.timetableUpdatedAt)
-                : "class timetable not synced";
-        overviewExamFreshness.setText(examFreshness + " · " + timetableFreshness);
         overviewExamBlock.setContentDescription("Upcoming exam: " + next.upcomingExamTitle
                 + (next.upcomingExamType.isEmpty() ? "" : ", " + next.upcomingExamType)
                 + (next.upcomingExamSession.isEmpty() ? "" : ", session " + next.upcomingExamSession)
-                + ", " + overviewExamWhen.getText() + ", " + overviewExamDate.getText()
-                + (details.isEmpty() ? "" : ", " + details));
+                + ", " + overviewExamWhen.getText() + ", " + overviewExamDate.getText());
     }
 
     private boolean hasUpcomingExam(State next) {
@@ -1520,7 +1597,7 @@ final class DashboardView extends FrameLayout {
         if (scheduleRows == null || state == null) return;
         scheduleContent.setVisibility(showingHistory ? GONE : VISIBLE);
         historyContent.setVisibility(showingHistory ? VISIBLE : GONE);
-        weekRadio.select(showingHistory ? 1 : 0, false);
+        scheduleUpdatedView.setVisibility(showingHistory || state.syncError || !state.timetableLoaded ? VISIBLE : GONE);
         scheduleUpdatedView.setText(showingHistory
                 ? state.classMarksUpdatedAt > 0
                     ? (state.syncError ? "Sync issue · attendance log last updated " : "Attendance log · Updated ")
@@ -1529,6 +1606,7 @@ final class DashboardView extends FrameLayout {
                 : state.timetableLoaded
                     ? (state.syncError ? "Sync issue · timetable last updated " : "MyCamu timetable · Updated ")
                         + relativeAge(state.timetableUpdatedAt)
+                    : state.historicalSemester ? "No saved timetable for this semester"
                     : state.syncError ? "Sync issue · open Home and refresh your timetable" : "Waiting for MyCamu timetable");
         if (showingHistory) {
             if (historyDirty) updateClassHistory();
@@ -1537,36 +1615,40 @@ final class DashboardView extends FrameLayout {
         if (!scheduleDirty) return;
         scheduleDirty = false;
         scheduleRows.removeAllViews();
+        scheduleRows.addView(temporalFold, lp(-1, -2));
         ArrayList<TimetableTransitionView.Event> events = new ArrayList<>();
         for (ScheduleItem item : state.timetable) events.add(new TimetableTransitionView.Event(item.id,
                 item.name, item.details, item.time, item.startsAt, item.endsAt, item.allDay, item.cancelled,
                 state.approvedOdClasses.contains(odClassKey(item.code, item.startsAt))));
         temporalFold.update(events, state.timetableLoaded, state.syncError || state.sessionExpired
                 || state.timetableUpdatedAt <= 0 || System.currentTimeMillis() - state.timetableUpdatedAt > 24 * 60 * 60_000L);
-        scheduleRows.addView(temporalFold, lp(-1, -2));
         boolean hasSchedule = state.timetableLoaded && !state.timetable.isEmpty();
-        boolean noClassesScheduled = !state.sessionExpired && !state.syncError
-                && state.timetableLoaded && state.timetable.isEmpty();
+        boolean noClassesScheduled = !state.sessionExpired && !state.syncError && !state.partialSync
+                && state.timetableLoaded && state.timetableCoverageKnown && state.timetable.isEmpty();
+        boolean examAhead = noClassesScheduled && hasUpcomingExam(state);
         scheduleEmptyPanel.setVisibility(hasSchedule ? GONE : VISIBLE);
         scheduleEmptyTitle.setText(state.sessionExpired ? "RECONNECT TO\nSEE YOUR WEEK."
+                : noClassesScheduled && examAhead ? "NO CLASSES.\nEXAMS SAID\n‘OUR TURN.’"
+                : state.partialSync ? "TIMETABLE\nMAY BE OLD."
                 : noClassesScheduled ? "NO CLASSES\nSCHEDULED."
                 : state.syncError ? "YOUR WEEK\nNEEDS A\nREFRESH."
                 : "YOUR WEEK\nIS WAITING.");
         scheduleEmptyTitle.setTextColor(ink);
         scheduleEmptyDetail.setText(state.sessionExpired
                 ? "Sign in to MyCamu again to refresh your timetable."
+                : noClassesScheduled && examAhead
+                    ? "No classes on the timetable. Your next exam is " + state.upcomingExamTitle + ". "
+                        + (state.upcomingExamHasTime ? new SimpleDateFormat("EEE, d MMM · h:mm a", Locale.getDefault()).format(new Date(state.upcomingExamAt))
+                        : new SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(new Date(state.upcomingExamAt))
+                            + (state.upcomingExamSession.isEmpty() ? "" : " · " + state.upcomingExamSession + " session"))
+                        + ". The schedule is clear; the revision is not."
+                : state.partialSync ? state.partialSyncStatus + " Saved classes are kept; try again from Home later."
                 : noClassesScheduled
-                    ? "There are no classes scheduled for this week."
-                    : state.syncError ? "Rollcall could not refresh the timetable. Try again when the connection is ready."
-                    : "Sync MyCamu to display your connected classes here.");
+                    ? "No classes are scheduled in the available timetable."
+                    : state.syncError ? "Rollcall could not refresh the timetable. Check your connection, then try again from Home."
+                    : "Your timetable has not loaded yet. Sync it from Home to see your classes here.");
         scheduleEmptyDetail.setTextColor(muted);
-        scheduleEmptyView.setText(state.sessionExpired ? "Reconnect MyCamu  →"
-                : noClassesScheduled ? ""
-                : state.syncError ? "Try again  →" : "Sync timetable  →");
-        scheduleEmptyView.setContentDescription(state.sessionExpired ? "Reconnect MyCamu to load the timetable"
-                : "Refresh timetable from MyCamu");
-        scheduleEmptyView.setVisibility(noClassesScheduled ? GONE : VISIBLE);
-        scheduleEmptyPanel.setClickable(!noClassesScheduled);
+        scheduleEmptyPanel.setClickable(false);
     }
 
     private void buildOdDetailsPage() {
@@ -1583,16 +1665,14 @@ final class DashboardView extends FrameLayout {
         body.addView(back);
         TextView title = text("Leave & OD", 25, ink, Typeface.BOLD);
         body.addView(title, topLp(-1, -2, 8));
-        body.addView(text("Open an OD to see the scheduled classes it covers. Use All OD for older semester records.",
-                12, muted, Typeface.NORMAL), topLp(-1, -2, 4));
         LinearLayout odFilters = row();
         currentSemesterOdFilter = filterChip("This semester");
-        allOdFilter = filterChip("All OD");
+        allOdFilter = filterChip("All records");
         currentSemesterOdFilter.setOnClickListener(v -> { showAllOd = false; updateOdDetails(); });
         allOdFilter.setOnClickListener(v -> { showAllOd = true; updateOdDetails(); });
-        LinearLayout.LayoutParams currentFilterParams = new LinearLayout.LayoutParams(0, dp(40), 1);
+        LinearLayout.LayoutParams currentFilterParams = new LinearLayout.LayoutParams(0, dp(48), 1);
         currentFilterParams.rightMargin = dp(5);
-        LinearLayout.LayoutParams allFilterParams = new LinearLayout.LayoutParams(0, dp(40), 1);
+        LinearLayout.LayoutParams allFilterParams = new LinearLayout.LayoutParams(0, dp(48), 1);
         allFilterParams.leftMargin = dp(5);
         odFilters.addView(currentSemesterOdFilter, currentFilterParams);
         odFilters.addView(allOdFilter, allFilterParams);
@@ -1651,26 +1731,37 @@ final class DashboardView extends FrameLayout {
         setChipSelected(allOdFilter, showAllOd);
         int approved = 0, pending = 0, rejected = 0, currentOdCount = 0, allOdCount = 0;
         for (LeaveItem leave : state.leaves) {
-            if (Attendance.isApprovedOd(leave.type, leave.status)) {
-                allOdCount++;
-                if (isCurrentSemesterOd(leave)) currentOdCount++;
-                if (!showAllOd && !isCurrentSemesterOd(leave)) continue;
-            }
+            allOdCount++;
+            boolean current = isCurrentSemesterOd(leave);
+            if (current) currentOdCount++;
+            if (!showAllOd && !current) continue;
             String status = leave.status.toLowerCase(Locale.ROOT);
-            if (Attendance.isApprovedOd(leave.type, leave.status)) approved++;
+            if (status.contains("approv") && !status.contains("unapprov")) approved++;
             else if (status.contains("reject")) rejected++;
-            else if (status.contains("pending") || status.contains("submit") || status.contains("request")) pending++;
+            else if (status.contains("pending") || status.contains("submit") || status.contains("request") || status.contains("applied")) pending++;
         }
-        currentSemesterOdFilter.setText("Current sem · " + currentOdCount);
-        allOdFilter.setText("All OD · " + allOdCount);
+        currentSemesterOdFilter.setText("Current semester · " + currentOdCount);
+        allOdFilter.setText("All records · " + allOdCount);
         LinearLayout summary = row();
         summary.setGravity(Gravity.CENTER_VERTICAL);
-        summary.addView(text("✓ " + approved + " approved", 11, green, Typeface.BOLD),
-                new LinearLayout.LayoutParams(0, dp(44), 1));
-        summary.addView(text("◷ " + pending + " pending", 11, amber, Typeface.BOLD),
-                new LinearLayout.LayoutParams(0, dp(44), 1));
-        summary.addView(text("× " + rejected + " rejected", 11, red, Typeface.BOLD),
-                new LinearLayout.LayoutParams(0, dp(44), 1));
+        int[] totals = {approved, pending, rejected};
+        int[] colors = {green, amber, red};
+        String[] labels = {"✓ Approved", "◉ Applied", "× Rejected"};
+        for (int index = 0; index < totals.length; index++) {
+            LinearLayout tile = column();
+            tile.setGravity(Gravity.CENTER);
+            tile.setPadding(dp(5), dp(10), dp(5), dp(10));
+            tile.setBackground(shape(surface, 12, border));
+            TextView label = text(labels[index], 11, colors[index], Typeface.BOLD);
+            label.setGravity(Gravity.CENTER);
+            tile.addView(label);
+            TextView value = text(String.valueOf(totals[index]), 21, ink, Typeface.BOLD);
+            value.setGravity(Gravity.CENTER);
+            tile.addView(value, topLp(-1, -2, 5));
+            LinearLayout.LayoutParams tileParams = new LinearLayout.LayoutParams(0, dp(77), 1);
+            if (index > 0) tileParams.leftMargin = dp(6);
+            summary.addView(tile, tileParams);
+        }
         odDetailsRows.addView(summary);
 
         boolean hasApprovedMark = false;
@@ -1687,7 +1778,7 @@ final class DashboardView extends FrameLayout {
         int visibleRecords = 0;
         for (LeaveItem leave : state.leaves) {
             boolean isOd = Attendance.isOdType(leave.type);
-            if (isOd && !showAllOd && !isCurrentSemesterOd(leave)) continue;
+            if (!showAllOd && !isCurrentSemesterOd(leave)) continue;
             visibleRecords++;
             LinearLayout item = column();
             item.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -1727,7 +1818,7 @@ final class DashboardView extends FrameLayout {
                     : state.timetableLoaded ? "FULL DAY" : "FULL DAY · SYNC TO MAP HOURS"
                     : leave.periods > 0 ? leave.periods + (leave.periods == 1 ? " period requested" : " periods requested")
                     : "Full-day leave request";
-            TextView duration = text(cardSummary, 13, palette.button, Typeface.BOLD);
+            TextView duration = text(cardSummary, 13, veyl ? palette.highlight : palette.button, Typeface.BOLD);
             if (isOd) {
                 duration.setPadding(dp(9), dp(6), dp(9), dp(6));
                 duration.setBackground(shape(soft, 8, 0));
@@ -1783,7 +1874,8 @@ final class DashboardView extends FrameLayout {
             odDetailsRows.addView(item, topLp(-1, -2, 10));
         }
         if (visibleRecords == 0) {
-            TextView empty = text("No OD periods map to courses in the current semester. Older OD records are available under All OD.",
+            TextView empty = text(showAllOd ? "No Leave or OD records are saved yet."
+                    : "No records are confirmed for this semester. Older or untagged records are in All records.",
                     12, muted, Typeface.NORMAL);
             empty.setPadding(dp(14), dp(14), dp(14), dp(14));
             empty.setBackground(shape(surface, 14, border));
@@ -1803,19 +1895,11 @@ final class DashboardView extends FrameLayout {
             }
         }
         long startDay = dayTimestamp(leave.startsAt), endDay = dayTimestamp(Math.max(leave.startsAt, leave.endsAt));
-        long semesterStart = Long.MAX_VALUE;
-        for (String key : state.currentSemesterClassKeys) {
-            int separator = key.lastIndexOf(':');
-            if (separator < 0) continue;
-            try {
-                long classDay = dayTimestamp(Long.parseLong(key.substring(separator + 1)) * 60_000L);
-                semesterStart = Math.min(semesterStart, classDay);
-                if (classDay >= startDay && classDay <= endDay) return true;
-            } catch (NumberFormatException ignored) { }
+        if (state.timetableCoverageKnown) for (ScheduleItem item : state.timetable) {
+            if (item.allDay || item.cancelled) continue;
+            long classDay = dayTimestamp(item.startsAt);
+            if (classDay >= startDay && classDay <= endDay) return true;
         }
-        if (semesterStart != Long.MAX_VALUE && endDay >= semesterStart) return true;
-        // shortcut: include untagged records when no active course dates exist; use MyCamu semester IDs when available.
-        if (semesterStart == Long.MAX_VALUE) return true;
         return false;
     }
 
@@ -1940,13 +2024,17 @@ final class DashboardView extends FrameLayout {
             ClassMarkItem mark = state.classMarks.get(i);
             if (!mark.day.equals(activeDay)) {
                 activeDay = mark.day;
-                TextView day = label(activeDay.toUpperCase(Locale.ROOT), 9, muted, Typeface.BOLD);
-                day.setPadding(dp(2), dp(9), dp(2), dp(3));
-                historyRows.addView(day);
+                TextView day = label(activeDay.toUpperCase(Locale.ROOT), 11, palette.highlight, Typeface.BOLD);
+                day.setGravity(Gravity.CENTER_VERTICAL);
+                day.setPadding(dp(12), dp(7), dp(12), dp(7));
+                day.setBackground(shape(soft, 10, 0));
+                LinearLayout.LayoutParams dayParams = topLp(-2, dp(34), 14);
+                dayParams.bottomMargin = dp(8);
+                historyRows.addView(day, dayParams);
             }
             LinearLayout line = row();
             line.setGravity(Gravity.CENTER_VERTICAL);
-            line.setPadding(dp(10), dp(8), dp(10), dp(8));
+            line.setPadding(dp(12), dp(10), dp(12), dp(10));
             line.setBackground(shape(surface, 11, border));
             LinearLayout copy = column();
             TextView title = text(mark.name, 12, ink, Typeface.BOLD);
@@ -1970,15 +2058,15 @@ final class DashboardView extends FrameLayout {
             badge.setContentDescription(mark.name + ", " + status);
             line.addView(badge, lp(-2, -2));
             LinearLayout.LayoutParams params = lp(-1, -2);
-            params.bottomMargin = dp(5);
+            params.bottomMargin = dp(8);
             historyRows.addView(line, params);
         }
         if (shown < state.classMarks.size()) {
             TextView more = text("Show older · " + (state.classMarks.size() - shown) + " more", 11, green, Typeface.BOLD);
             more.setGravity(Gravity.CENTER);
-            more.setMinHeight(dp(44));
+            more.setMinHeight(dp(48));
             more.setOnClickListener(v -> { historyLimit += 30; updateClassHistory(); });
-            historyRows.addView(more, lp(-1, dp(44)));
+            historyRows.addView(more, topLp(-1, dp(44), 8));
         }
     }
 
@@ -2040,13 +2128,14 @@ final class DashboardView extends FrameLayout {
         LinearLayout bar = row();
         RollcallLogo logo = new RollcallLogo(getContext(), palette);
         logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        bar.addView(logo, lp(dp(34), dp(34)));
+        if (!veyl) bar.addView(logo, lp(dp(34), dp(34)));
         TextView brand = text("rollcall.", 24, ink, Typeface.BOLD);
         SpannableString wordmark = new SpannableString("rollcall.");
         wordmark.setSpan(new android.text.style.ForegroundColorSpan(palette.highlight),
                 8, 9, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         brand.setText(wordmark);
-        brand.setPadding(dp(8), 0, 0, 0);
+        brand.setPadding(veyl ? 0 : dp(8), 0, 0, 0);
+        if (veyl) { brand.setText("Rollcall"); brand.setTextSize(21); }
         brand.setGravity(Gravity.CENTER_VERTICAL);
         if (cyberpunk) {
             brand.setText("ROLLCALL");
@@ -2096,18 +2185,19 @@ final class DashboardView extends FrameLayout {
 
     private View heading(String index, String title, String subtitle) {
         LinearLayout box = column();
-        box.addView(label(index, 10, linkInk, Typeface.BOLD));
-        SpannableString titleText = new SpannableString(title + ".");
-        titleText.setSpan(new android.text.style.ForegroundColorSpan(palette.highlight), title.length(), titleText.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        TextView heading = text(titleText.toString(), 35, ink, Typeface.BOLD);
+        SpannableString titleText = new SpannableString(veyl || title.endsWith("?") ? title : title + ".");
+        if (!veyl) titleText.setSpan(new android.text.style.ForegroundColorSpan(palette.highlight), title.length(), titleText.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        TextView heading = text(titleText.toString(), veyl ? 28 : 35, ink, Typeface.BOLD);
         heading.setText(titleText);
-        heading.setTypeface(displayTypeface, Typeface.BOLD);
-        heading.setLetterSpacing(-.075f);
+        heading.setTypeface(editorialTypeface, Typeface.BOLD);
+        heading.setLetterSpacing(-.015f);
         box.addView(heading, topLp(-1, -2, 6));
-        TextView sub = text(subtitle, 12, muted, Typeface.NORMAL);
-        sub.setLineSpacing(dp(2), 1f);
-        sub.setPadding(0, dp(2), 0, dp(10));
-        box.addView(sub);
+        if (subtitle != null && !subtitle.trim().isEmpty()) {
+            TextView sub = text(subtitle, 12, muted, Typeface.NORMAL);
+            sub.setLineSpacing(dp(2), 1f);
+            sub.setPadding(0, dp(2), 0, dp(10));
+            box.addView(sub);
+        }
         return box;
     }
 
@@ -2120,7 +2210,6 @@ final class DashboardView extends FrameLayout {
         copy.addView(text("Your attendance target", 11, muted, Typeface.NORMAL));
         targetView = text("75%", 24, ink, Typeface.NORMAL);
         copy.addView(targetView, topLp(-1, -2, 2));
-        copy.addView(text("A goal that keeps you on track.", 10, muted, Typeface.NORMAL), topLp(-1, -2, 1));
         card.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         TextView adjust = text("Adjust target  ↗", 10, linkInk, Typeface.BOLD);
         adjust.setOnClickListener(v -> actions.onTarget());
@@ -2131,20 +2220,57 @@ final class DashboardView extends FrameLayout {
 
 
     private View filters() {
-        coursesRadio = new JellyRadioView(getContext(),
-                new String[]{"All courses · " + state.courses, "Below target · " + state.below},
-                belowOnly ? 1 : 0, hero, soft, heroText, muted, uiBoldTypeface);
-        allCoursesFilter = coursesRadio.chip(0);
-        focusCoursesFilter = coursesRadio.chip(1);
-        coursesRadio.onSelection(index -> setFilter(index == 1));
-        return coursesRadio;
+        FrameLayout picker = new FrameLayout(getContext());
+        picker.setBackground(shape(soft, 10, border));
+        courseFilterPicker = text("All courses · " + state.courses + "  ▾", 14, ink, Typeface.BOLD);
+        courseFilterPicker.setGravity(Gravity.CENTER_VERTICAL);
+        courseFilterPicker.setPadding(dp(14), 0, dp(14), 0);
+        picker.addView(courseFilterPicker, new FrameLayout.LayoutParams(-1, dp(48)));
+        picker.setFocusable(true);
+        picker.setContentDescription("Show " + courseFilterPicker.getText());
+        picker.setOnClickListener(v -> showCourseFilterMenu(v));
+        return picker;
+    }
+
+    private void showCourseFilterMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(getContext(), anchor);
+        String[] labels = {"All courses", "Below target", "Above target", "On target"};
+        menu.getMenu().setGroupCheckable(0, true, true);
+        for (int i = 0; i < labels.length; i++) {
+            int count = courseFilterCount(i);
+            menu.getMenu().add(0, i, i, labels[i] + " · " + count).setCheckable(true).setChecked(courseFilter == i);
+        }
+        menu.setOnMenuItemClickListener(item -> {
+            setFilter(item.getItemId());
+            return true;
+        });
+        menu.show();
+    }
+
+    private int courseFilterCount(int filter) {
+        if (filter == 0) return state.courses;
+        int count = 0;
+        for (Course course : state.rows) if (matchesCourseFilter(course, filter)) count++;
+        return count;
+    }
+
+    static boolean matchesCourseFilter(Course course, int filter, int target) {
+        if (filter == 0) return course != null;
+        if (course == null || !course.countsKnown || course.total <= 0) return false;
+        if (filter == 1) return course.percent < target;
+        if (filter == 2) return course.percent > target;
+        return filter == 3 && Float.compare(course.percent, target) == 0;
+    }
+
+    private boolean matchesCourseFilter(Course course, int filter) {
+        return matchesCourseFilter(course, filter, state.target);
     }
 
     private TextView filterChip(String label) {
         TextView chip = text(label, 10, muted, Typeface.BOLD);
         chip.setPadding(dp(11), dp(8), dp(11), dp(8));
         chip.setGravity(Gravity.CENTER);
-        chip.setMinHeight(dp(34));
+        chip.setMinHeight(dp(48));
         chip.setBackground(shape(soft, 10, border));
         return chip;
     }
@@ -2176,7 +2302,6 @@ final class DashboardView extends FrameLayout {
     private View plannerCard() {
         LinearLayout card = column();
         card.setPadding(0, 0, 0, 0);
-        card.addView(label("CHOOSE A COURSE", 10, muted, Typeface.BOLD));
         coursePicker = new FrameLayout(getContext());
         coursePicker.setBackground(shape(soft, 9, border));
         coursePickerText = text("Choose a course", 14, ink, Typeface.NORMAL);
@@ -2194,7 +2319,10 @@ final class DashboardView extends FrameLayout {
         LinearLayout result = column();
         result.setPadding(dp(20), dp(20), dp(20), dp(20));
         result.setBackground(shape(surface, 16, border));
-        result.addView(label("YOUR ATTENDANCE / PROJECTED", 12, palette.highlight, Typeface.BOLD));
+        odToggle = filterChip("Include approved OD");
+        odToggle.setMinHeight(dp(48));
+        odToggle.setOnClickListener(v -> { odMode = odMode == 0 ? 1 : 0; plannerFeedback(v); });
+        result.addView(odToggle);
         LinearLayout comparison = row();
         comparison.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout current = column();
@@ -2202,6 +2330,8 @@ final class DashboardView extends FrameLayout {
         plannerCurrentPercentView = text("—", 35, ink, Typeface.BOLD);
         plannerCurrentPercentView.setIncludeFontPadding(false);
         current.addView(plannerCurrentPercentView, topLp(-1, -2, 7));
+        plannerCurrentCountsView = text("", 12, muted, Typeface.NORMAL);
+        current.addView(plannerCurrentCountsView, topLp(-1, -2, 4));
         comparison.addView(current, new LinearLayout.LayoutParams(0, -2, 1));
         comparison.addView(text("→", 25, muted, Typeface.BOLD), lp(-2, -2));
         LinearLayout projection = column();
@@ -2209,7 +2339,7 @@ final class DashboardView extends FrameLayout {
         TextView after = text("AFTER PLAN", 11, muted, Typeface.BOLD);
         after.setGravity(Gravity.RIGHT);
         projection.addView(after);
-        projectionView = text("—", 35, palette.button, Typeface.BOLD);
+        projectionView = text("—", 35, veyl ? palette.highlight : palette.button, Typeface.BOLD);
         projectionView.setGravity(Gravity.RIGHT);
         projectionView.setIncludeFontPadding(false);
         projection.addView(projectionView, topLp(-1, -2, 7));
@@ -2219,59 +2349,34 @@ final class DashboardView extends FrameLayout {
         result.addView(projectionStatusView, topLp(-1, -2, 17));
         card.addView(result, topLp(-1, -2, 19));
 
-        forecastPlot = new ForecastPlotView(getContext(), ink, palette.highlight, muted);
-        card.addView(forecastPlot, topLp(-1, dp(172), 12));
-        forecastLegend = text("", 12, muted, Typeface.NORMAL);
-        card.addView(forecastLegend, topLp(-1, -2, 4));
-        plannerBaseline = text("", 13, ink, Typeface.NORMAL);
-        card.addView(plannerBaseline, topLp(-1, -2, 10));
-        odNotice = text("", 13, ink, Typeface.NORMAL);
-        card.addView(odNotice, topLp(-1, -2, 12));
-        odOptions = column();
-        String[] policies = {"Recorded", "OD present", "OD excluded"};
-        for (int i = 0; i < policies.length; i++) {
-            final int policy = i;
-            TextView chip = filterChip(policies[i]);
-            chip.setTextSize(12);
-            chip.setPadding(dp(14), 0, dp(14), 0);
-            chip.setMinHeight(dp(48));
-            chip.setOnClickListener(v -> { odMode = policy; plannerFeedback(v); });
-            LinearLayout.LayoutParams chipParams = lp(-1, dp(48));
-            chipParams.bottomMargin = dp(6);
-            odOptions.addView(chip, chipParams);
-            odChips[i] = chip;
-        }
-        card.addView(odOptions, topLp(-1, -2, 8));
-
         plannerRadio = new JellyRadioView(getContext(), new String[]{"MISS", "ATTEND"},
                 plannerAttend ? 1 : 0, hero, soft, heroText, muted, uiBoldTypeface);
         plannerRadio.onSelection(index -> {
             plannerAttend = index == 1;
             plannerFeedback(plannerRadio.chip(index));
         });
-        card.addView(label("SIMULATE / CLASSES", 12, ink, Typeface.BOLD), topLp(-1, -2, 18));
         card.addView(plannerRadio, topLp(-1, -2, 10));
 
         // Native implementation of the prototype's 1–20 class slider.
         LinearLayout countRow = row();
-        countRow.addView(label("NUMBER OF CLASSES", 13, ink, Typeface.BOLD),
+        countRow.addView(label(veyl ? "Number of classes" : "NUMBER OF CLASSES", 13, ink, Typeface.BOLD),
                 new LinearLayout.LayoutParams(0, -2, 1));
-        plannerCountView = text("01", 30, palette.button, Typeface.BOLD);
+        plannerCountView = text("01", 30, veyl ? palette.highlight : palette.button, Typeface.BOLD);
         plannerCountView.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         countRow.addView(plannerCountView);
         card.addView(countRow, topLp(-1, -2, 20));
 
         SeekBar amount = new SeekBar(getContext());
         forecastAmount = amount;
-        amount.setMax(20);
-        amount.setProgress(plannerCount);
+        amount.setMax(20 * PLANNER_PROGRESS_STEPS_PER_CLASS);
+        amount.setProgress(plannerCount * PLANNER_PROGRESS_STEPS_PER_CLASS);
         GradientDrawable sliderTrack = new GradientDrawable();
         sliderTrack.setShape(GradientDrawable.RECTANGLE);
         sliderTrack.setColor(track);
         sliderTrack.setCornerRadius(dp(6));
         GradientDrawable sliderFill = new GradientDrawable();
         sliderFill.setShape(GradientDrawable.RECTANGLE);
-        sliderFill.setColor(palette.button);
+        sliderFill.setColor(veyl ? palette.highlight : palette.button);
         sliderFill.setCornerRadius(dp(6));
         android.graphics.drawable.LayerDrawable slider = new android.graphics.drawable.LayerDrawable(
                 new android.graphics.drawable.Drawable[]{sliderTrack,
@@ -2295,18 +2400,45 @@ final class DashboardView extends FrameLayout {
         amount.setMinimumHeight(dp(52));
         amount.setPadding(dp(13), 0, dp(13), 0);
         amount.setContentDescription("Number of hypothetical classes, zero to twenty");
-        int[] lastHapticProgress = {amount.getProgress()};
+        amount.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
+                        AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0, 20, plannerCount));
+            }
+
+            @Override public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
+                if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                        || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                    setPlannerCountFromAccessibility(amount, plannerCount
+                            + (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD ? 1 : -1));
+                    return true;
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 24
+                        && action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId()
+                        && arguments != null) {
+                    setPlannerCountFromAccessibility(amount, Math.round(arguments.getFloat(
+                            AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE)));
+                    return true;
+                }
+                return super.performAccessibilityAction(host, action, arguments);
+            }
+        });
+        int[] lastHapticProgress = {plannerCount};
         amount.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 if (!fromUser) return;
-                plannerCount = value;
+                plannerCount = Math.round(value / (float) PLANNER_PROGRESS_STEPS_PER_CLASS);
                 updatePlanner();
-                if (value != lastHapticProgress[0]) {
-                    lastHapticProgress[0] = value;
+                if (plannerCount != lastHapticProgress[0]) {
+                    lastHapticProgress[0] = plannerCount;
                     SignalDrawing.tick(bar);
                 }
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+                if (plannerProgressAnimator != null) plannerProgressAnimator.cancel();
+                plannerProgressAnimator = null;
+            }
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
         card.addView(amount, topLp(-1, dp(56), 8));
@@ -2317,22 +2449,6 @@ final class DashboardView extends FrameLayout {
             range.addView(m, new LinearLayout.LayoutParams(0, -2, 1));
         }
         card.addView(range);
-        LinearLayout steps = row();
-        for (String action : new String[]{"− Class", "Reset", "+ Class"}) {
-            TextView control = text(action, 14, ink, Typeface.BOLD);
-            control.setGravity(Gravity.CENTER);
-            control.setMinHeight(dp(48));
-            control.setContentDescription(action.equals("Reset") ? "Reset hypothetical classes to zero" : action);
-            control.setOnClickListener(v -> {
-                int next = action.equals("Reset") ? 0 : Math.max(0, Math.min(20, plannerCount + (action.startsWith("+") ? 1 : -1)));
-                if (next != plannerCount) { plannerCount = next; SignalDrawing.tick(v); }
-                if (action.equals("Reset")) odMode = 0;
-                amount.setProgress(plannerCount);
-                updatePlanner();
-            });
-            steps.addView(control, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        card.addView(steps);
 
         plannerFeedback = text("Choose a course to explore your options.", 13, muted, Typeface.BOLD);
         card.addView(plannerFeedback, topLp(-1, -2, 6));
@@ -2356,22 +2472,23 @@ final class DashboardView extends FrameLayout {
         nav.setGravity(Gravity.CENTER);
         navBackground = new NavBackgroundDrawable();
         nav.setBackground(navBackground);
-        nav.setElevation(dp(10));
+        nav.setElevation(veyl ? 0 : dp(10));
         holder.addView(nav, new FrameLayout.LayoutParams(navWidth, dp(64), Gravity.CENTER));
         int[] icons = {R.drawable.ic_nav_home, R.drawable.ic_nav_courses, R.drawable.ic_nav_week,
                 R.drawable.ic_nav_academics, R.drawable.ic_nav_more};
-        String[] labels = {"Home", "Courses", "Week", "Marks", "More"};
+        String[] labels = {"Home", "Courses", "Week", BuildConfig.MYCAMU_ONLY ? "What if?" : "Marks", "More"};
+        if (BuildConfig.MYCAMU_ONLY) icons[3] = R.drawable.ic_nav_lab;
         for (int i = 0; i < labels.length; i++) {
             final int page = i;
             LinearLayout tab = new LinearLayout(getContext());
-            tab.setOrientation(LinearLayout.HORIZONTAL);
+            tab.setOrientation(LinearLayout.VERTICAL);
             tab.setGravity(Gravity.CENTER);
             tab.setFocusable(true);
             tab.setMinimumHeight(dp(52));
             tab.setPadding(dp(5), 0, dp(5), 0);
             tab.setOnClickListener(v -> {
                 if (page == 4) toggleMoreMenu();
-                else showPage(page == 3 ? 4 : page);
+                else showPage(page == 3 && !BuildConfig.MYCAMU_ONLY ? 4 : page);
             });
             setTactileFeedback(tab);
             ImageView icon = new ImageView(getContext());
@@ -2395,7 +2512,8 @@ final class DashboardView extends FrameLayout {
                 tab.addView(iconFrame, lp(dp(25), dp(25)));
             } else tab.addView(icon, lp(dp(22), dp(22)));
             LinearLayout.LayoutParams labelParams = lp(-2, -2);
-            labelParams.leftMargin = dp(5);
+            labelParams.leftMargin = 0;
+            labelParams.topMargin = dp(3);
             tab.addView(label, labelParams);
             nav.addView(tab, new LinearLayout.LayoutParams(0, -1, .86f));
             navTabs[i] = tab;
@@ -2425,11 +2543,14 @@ final class DashboardView extends FrameLayout {
         moreMenuPanel.setTag("rollcall-more-menu");
         moreMenuPanel.setPadding(dp(6), dp(6), dp(6), dp(6));
         moreMenuPanel.setBackground(shape(raisedSurface, 18, border));
-        moreMenuPanel.setElevation(dp(16));
+        moreMenuPanel.setElevation(veyl ? 0 : dp(16));
         moreMenuPanel.setOnClickListener(v -> { });
-        addMoreMenuItem("Updates", android.R.drawable.ic_dialog_info, this::showAnnouncements);
+        addMoreMenuItem("Check for updates", android.R.drawable.ic_dialog_info, () -> actions.onCheckUpdates());
         addMenuDivider();
-        addMoreMenuItem("What If?", R.drawable.ic_nav_lab, () -> showPage(3));
+        addMoreMenuItem("Updates", R.drawable.ic_notification_bell, this::showAcademicUpdates);
+        addMenuDivider();
+        if (!BuildConfig.MYCAMU_ONLY) addMoreMenuItem("What If?", R.drawable.ic_nav_lab, () -> showPage(3));
+        addMoreMenuItem("Profile", R.drawable.ic_nav_courses, () -> actions.onProfile());
         addMenuDivider();
         addMoreMenuItem("Leave & OD", R.drawable.ic_nav_week, this::openOdDetails);
         addMenuDivider();
@@ -2473,6 +2594,69 @@ final class DashboardView extends FrameLayout {
         moreMenuPanel.addView(item, lp(-1, -2));
     }
 
+    private void showAcademicUpdates() {
+        ScrollView scroll = new ScrollView(getContext());
+        LinearLayout content = column();
+        content.setPadding(dp(16), dp(8), dp(16), dp(16));
+        android.content.SharedPreferences prefs = getContext().getSharedPreferences("attendance_event_notices", Context.MODE_PRIVATE);
+        org.json.JSONArray updates;
+        try { updates = new org.json.JSONArray(prefs.getString("updates", "[]")); }
+        catch (org.json.JSONException ignored) { updates = new org.json.JSONArray(); }
+        final org.json.JSONArray records = updates;
+        AlertDialog dialog = new AlertDialog.Builder(getContext(), veyl ? R.style.RollcallDialogVeyl : palette.dark
+                ? R.style.RollcallDialogDark : R.style.RollcallDialogLight)
+                .setTitle("Updates").setView(scroll).setPositiveButton("Done", null).create();
+        if (updates.length() == 0) {
+            content.addView(text("You’re up to date. Schedule and attendance changes will appear here.", 14, muted, Typeface.NORMAL));
+        } else {
+            TextView markAll = text("Mark all read", 14, linkInk, Typeface.BOLD);
+            markAll.setMinHeight(dp(48));
+            markAll.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+            markAll.setOnClickListener(v -> {
+                try {
+                    org.json.JSONArray latest = new org.json.JSONArray(prefs.getString("updates", "[]"));
+                    for (int j = 0; j < latest.length(); j++) {
+                        org.json.JSONObject row = latest.optJSONObject(j);
+                        if (row != null) row.put("read", true);
+                    }
+                    prefs.edit().putString("updates", latest.toString()).apply();
+                    dialog.dismiss();
+                    showAcademicUpdates();
+                } catch (org.json.JSONException ignored) { }
+            });
+            content.addView(markAll);
+            boolean todayAdded = false, earlierAdded = false;
+            long today = TimetableTransitionView.dayStart(System.currentTimeMillis());
+            for (int i = 0; i < records.length(); i++) {
+            org.json.JSONObject item = records.optJSONObject(i);
+            if (item == null) continue;
+            boolean isToday = item.optLong("time") >= today;
+            if (isToday && !todayAdded) { content.addView(text("Today", 14, ink, Typeface.BOLD), topLp(-1, -2, 12)); todayAdded = true; }
+            if (!isToday && !earlierAdded) { content.addView(text("Earlier", 14, ink, Typeface.BOLD), topLp(-1, -2, 12)); earlierAdded = true; }
+            LinearLayout entry = card();
+            entry.addView(text((item.optBoolean("read") ? "" : "●  ") + item.optString("title"), 15, ink, Typeface.BOLD));
+            entry.addView(text(item.optString("message"), 13, muted, Typeface.NORMAL), topLp(-1, -2, 5));
+            entry.addView(text(new SimpleDateFormat("d MMM · h:mm a", Locale.getDefault()).format(new Date(item.optLong("time"))), 11, muted, Typeface.NORMAL), topLp(-1, -2, 5));
+            String destination = item.optString("destination");
+            entry.setOnClickListener(v -> {
+                try {
+                    org.json.JSONArray latest = new org.json.JSONArray(prefs.getString("updates", "[]"));
+                    for (int j = 0; j < latest.length(); j++) {
+                        org.json.JSONObject row = latest.optJSONObject(j);
+                        if (row != null && row.optString("key").equals(item.optString("key"))) row.put("read", true);
+                    }
+                    prefs.edit().putString("updates", latest.toString()).apply();
+                } catch (org.json.JSONException ignored) { }
+                dialog.dismiss(); openNotificationDestination(destination, 0);
+            });
+            content.addView(entry, topLp(-1, -2, 8));
+            }
+        }
+        scroll.addView(content);
+        dialog.show();
+        if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(shape(raisedSurface, 18, border));
+    }
+
     private void showAnnouncements() {
         ScrollView scroll = new ScrollView(getContext());
         LinearLayout content = column();
@@ -2488,7 +2672,7 @@ final class DashboardView extends FrameLayout {
         announcementList = column();
         content.addView(announcementList, topLp(-1, -2, 8));
         scroll.addView(content);
-        AlertDialog dialog = new AlertDialog.Builder(getContext(), palette.dark
+        AlertDialog dialog = new AlertDialog.Builder(getContext(), veyl ? R.style.RollcallDialogVeyl : palette.dark
                 ? R.style.RollcallDialogDark : R.style.RollcallDialogLight)
                 .setTitle("Updates")
                 .setView(scroll)
@@ -2549,7 +2733,16 @@ final class DashboardView extends FrameLayout {
     }
 
     private void showPage(int page) {
-        if (page < 0 || page >= pageScrolls.length || page == selectedPage && !odDetailsOpen) return;
+        if (page < 0 || page >= pageScrolls.length || (BuildConfig.MYCAMU_ONLY && page == 4)) return;
+        if (page != 1) actions.onLivePageShown();
+        if (page == 2 && !odDetailsOpen) {
+            showingHistory = false;
+            if (page == selectedPage) updateTimetable();
+        }
+        if (page == selectedPage && !odDetailsOpen) { pageScrolls[page].smoothScrollTo(0, 0); return; }
+        clearFocus();
+        android.view.inputmethod.InputMethodManager keyboard = (android.view.inputmethod.InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(getWindowToken(), 0);
         if (odDetailsOpen) {
             odDetailsOpen = false;
             odDetailsPage.setVisibility(GONE);
@@ -2576,15 +2769,23 @@ final class DashboardView extends FrameLayout {
         animatePageArrival(incoming, direction);
         updateNavigation();
         if (page == 0) actions.onHomePageShown();
+        else if (page == 3 || page == 4) actions.onLivePageShown();
     }
 
-    boolean isHomePageSelected() { return selectedPage == 0 && !odDetailsOpen; }
+    boolean isHomePageSelected() {
+        return selectedPage == 0 && !odDetailsOpen;
+    }
 
-    void openWidgetPage(int page) { showPage(page); }
+    void openWidgetPage(int page) {
+        showPage(page);
+    }
 
-    void openNotificationDestination(String destination) {
+    void openNotificationDestination(String destination, long classTime) {
         if ("leave_od".equals(destination)) openOdDetails();
-        else if ("week".equals(destination)) showPage(2);
+        else if ("week".equals(destination)) {
+            showPage(2);
+            if (classTime > 0 && temporalFold != null) temporalFold.showDay(classTime);
+        }
         else if ("courses".equals(destination)) showPage(1);
         else showPage(0);
     }
@@ -2601,7 +2802,7 @@ final class DashboardView extends FrameLayout {
         page.setScaleX(1f);
         page.setScaleY(1f);
         page.setAlpha(1f);
-        if (android.os.Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) return;
+        if (veyl || android.os.Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) return;
         // The source prototype fades from 50% and rises 10px; do not side-swipe screens.
         page.setTranslationY(dp(10));
         page.setAlpha(.5f);
@@ -2652,20 +2853,18 @@ final class DashboardView extends FrameLayout {
 
     private void updateNavigation() {
         nav.setVisibility(VISIBLE);
-        int selectedTab = moreMenuOpen || odDetailsOpen || selectedPage == 3
-                ? 4 : selectedPage == 4 ? 3 : selectedPage;
+        int selectedTab = moreMenuOpen || odDetailsOpen ? 4 : BuildConfig.MYCAMU_ONLY
+                ? selectedPage : selectedPage == 3 ? 4 : selectedPage == 4 ? 3 : selectedPage;
         boolean selectionChanged = false;
         for (int i = 0; i < navItems.length; i++) {
             TextView item = navItems[i];
             boolean selected = i == selectedTab;
             selectionChanged |= navTabs[i].isSelected() != selected;
-            item.setVisibility(selected ? VISIBLE : GONE);
+            item.setVisibility(VISIBLE);
             item.setTypeface(item.getTypeface(), Typeface.BOLD);
-            item.setTextColor(selected ? palette.buttonText : muted);
-            navIcons[i].setColorFilter(selected ? palette.buttonText : muted);
             navTabs[i].setBackground(null);
             LinearLayout.LayoutParams tabParams = (LinearLayout.LayoutParams) navTabs[i].getLayoutParams();
-            float weight = selected ? 1.6f : .85f;
+            float weight = 1f;
             if (tabParams.weight != weight) {
                 tabParams.weight = weight;
                 navTabs[i].setLayoutParams(tabParams);
@@ -2676,20 +2875,41 @@ final class DashboardView extends FrameLayout {
                 navIcons[i].setTranslationY(0f);
                 if (selected && navIcons[i].isShown()) settleFeedback(navIcons[i]);
             }
-            navTabs[i].setContentDescription(new String[]{"Home", "Courses", "Week", "Marks and academics", "More"}[i]
+            navTabs[i].setContentDescription(new String[]{"Home", "Courses", "Week", BuildConfig.MYCAMU_ONLY ? "What if?" : "Marks and academics", "More"}[i]
                     + (i == 4 && moreUpdatesDot != null && moreUpdatesDot.getVisibility() == VISIBLE ? ", updates available" : "")
                     + (selected ? ", selected" : ""));
-            item.setContentDescription(new String[]{"Overview", "Courses", "Timetable", "KCT marks and academics", "More"}[i]
+            item.setContentDescription(new String[]{"Overview", "Courses", "Timetable", BuildConfig.MYCAMU_ONLY ? "What if?" : "KCT marks and academics", "More"}[i]
                     + (selected ? ", selected" : ""));
         }
-        if (navBackground != null) navBackground.moveTo(selectedTab, selectionChanged && nav.isShown());
+        if (navBackground != null) {
+            boolean animate = selectionChanged && nav.isShown();
+            if (!animate) {
+                navVisualTab = selectedTab;
+                applyNavigationColors();
+            }
+            navBackground.moveTo(selectedTab, animate, () -> {
+                navVisualTab = selectedTab;
+                applyNavigationColors();
+            });
+        } else {
+            navVisualTab = selectedTab;
+            applyNavigationColors();
+        }
     }
 
-    private void setFilter(boolean focus) {
-        belowOnly = focus;
+    private void applyNavigationColors() {
+        for (int i = 0; i < navItems.length; i++) {
+            boolean selected = i == navVisualTab;
+            navItems[i].setTextColor(selected ? palette.buttonText : muted);
+            navIcons[i].setColorFilter(selected ? palette.buttonText : muted);
+        }
+    }
+
+    private void setFilter(int filter) {
+        courseFilter = filter;
         refreshVisibleRows();
-        coursesRadio.select(focus ? 1 : 0, false);
-        actions.onFilter(focus);
+        updateSearchFields();
+        actions.onFilter(filter);
     }
 
     private void settleFeedback(View view) {
@@ -2714,15 +2934,12 @@ final class DashboardView extends FrameLayout {
 
     private void updateSearchFields() {
         setTextWithoutCursorJump(coursesSearch, query);
-        if (allCoursesFilter != null) {
-            allCoursesFilter.setText("All courses · " + state.courses);
-            allCoursesFilter.setContentDescription("Show all " + state.courses + " courses");
+        if (courseFilterPicker != null) {
+            String[] labels = {"All courses", "Below target", "Above target", "On target"};
+            courseFilterPicker.setText(labels[courseFilter] + " · " + courseFilterCount(courseFilter) + "  ▾");
+            courseFilterPicker.setContentDescription("Show " + labels[courseFilter] + " courses, "
+                    + courseFilterCount(courseFilter) + " courses");
         }
-        if (focusCoursesFilter != null) {
-            focusCoursesFilter.setText("Below target · " + state.below);
-            focusCoursesFilter.setContentDescription("Show courses below your " + state.target + "% target");
-        }
-        coursesRadio.select(belowOnly ? 1 : 0, false);
     }
 
     private String courseHeading(Course course) {
@@ -2764,7 +2981,7 @@ final class DashboardView extends FrameLayout {
     private void rebuildOverviewRows(LinearLayout list) {
         int riskCount = 0;
         for (CourseGroup group : groupedCourses()) {
-            if (riskCount >= 2) break;
+            if (riskCount >= (BuildConfig.MYCAMU_ONLY ? 1 : 2)) break;
             boolean lectureAtRisk = group.lecture.below;
             boolean hasAtRiskLab = false;
             for (Course lab : group.labs) if (lab.below) { hasAtRiskLab = true; break; }
@@ -2774,7 +2991,7 @@ final class DashboardView extends FrameLayout {
                 riskCount++;
             }
             for (Course lab : group.labs) {
-                if (lab.below && riskCount < 2) {
+                if (lab.below && riskCount < (BuildConfig.MYCAMU_ONLY ? 1 : 2)) {
                     addCourseRow(list, lab, group.lecture, lectureAtRisk ? 4 : 6);
                     riskCount++;
                 }
@@ -2786,7 +3003,7 @@ final class DashboardView extends FrameLayout {
         for (CourseGroup group : groupedCourses()) {
             CourseGroupRow item = new CourseGroupRow(group);
             courseGroupViews.add(item);
-            list.addView(animated(item.root, "course-group-" + group.lecture.code), topLp(-1, -2, 8));
+            list.addView(animated(item.root, "course-group-" + group.lecture.code), topLp(-1, -2, 12));
         }
     }
 
@@ -2818,12 +3035,16 @@ final class DashboardView extends FrameLayout {
     private void refreshVisibleRows() {
         boolean anyVisible = false;
         for (CourseRow row : courseViews) {
-            boolean visible = row.overviewPreview || ((!belowOnly || row.course.below) && matches(row.course, query));
+            boolean visible = row.overviewPreview || (matchesCourseFilter(row.course, courseFilter)
+                    && matches(row.course, query));
             row.root.setVisibility(visible ? VISIBLE : GONE);
+            if (row.root.getParent() instanceof AnimatedContentView) ((View) row.root.getParent()).setVisibility(visible ? VISIBLE : GONE);
         }
         for (CourseGroupRow row : courseGroupViews) {
             boolean visible = row.matches();
+            row.refreshSubjects();
             row.root.setVisibility(visible ? VISIBLE : GONE);
+            if (row.root.getParent() instanceof AnimatedContentView) ((View) row.root.getParent()).setVisibility(visible ? VISIBLE : GONE);
             anyVisible |= visible;
         }
         if (coursesEmptyView != null) {
@@ -2839,8 +3060,8 @@ final class DashboardView extends FrameLayout {
                     else actions.onSync();
                 });
             } else {
-                coursesEmptyView.setText(belowOnly && query.trim().isEmpty()
-                        ? "All courses are on track with your attendance target."
+                coursesEmptyView.setText(courseFilter == 1 && query.trim().isEmpty()
+                        ? "No courses are below your attendance target."
                         : "No courses match this search and filter.");
                 coursesEmptyView.setContentDescription(coursesEmptyView.getText());
                 coursesEmptyView.setClickable(false);
@@ -2973,6 +3194,24 @@ final class DashboardView extends FrameLayout {
 
     private void updateDecision() {
         if (decisionCourse == null) return;
+        if (BuildConfig.MYCAMU_ONLY) {
+            ScheduleItem upcoming = nextScheduledClass(System.currentTimeMillis());
+            decisionCourse.setText(upcoming == null
+                    ? state.timetableLoaded ? "No upcoming class" : "Timetable not synced"
+                    : upcoming.name.isEmpty() ? upcoming.code : upcoming.name);
+            decisionLabel.setText(upcoming == null
+                    ? state.syncError ? "Saved timetable may be out of date" : "Check your week for the schedule"
+                    : upcoming.date + " · " + upcoming.time);
+            decisionAction.setText(upcoming == null ? "Open week  →" : "View class in Week  →");
+            decisionAction.setOnClickListener(v -> {
+                showPage(2);
+                if (upcoming != null && temporalFold != null) temporalFold.showDay(upcoming.startsAt);
+            });
+            classStartHandler.removeCallbacks(classStartRefresh);
+            if (upcoming != null) classStartHandler.postDelayed(classStartRefresh,
+                    Math.max(250L, upcoming.startsAt - System.currentTimeMillis() + 100L));
+            return;
+        }
         decisionAction.setOnClickListener(v -> {
             if (state.sessionExpired) actions.onPortal();
             else actions.onSync();
@@ -2998,12 +3237,10 @@ final class DashboardView extends FrameLayout {
         forecastStatusView.setVisibility(nextClassHasApprovedOd || hasForecast ? VISIBLE : GONE);
         attendanceRail.setVisibility(hasCurrentCounts ? VISIBLE : GONE);
         if (next == null) {
-            decisionCourse.setText(state.timetableLoaded && state.timetable.isEmpty()
-                    ? "No classes this week" : state.timetableLoaded ? "No upcoming class" : "Timetable not synced");
-            decisionLabel.setText(state.timetableLoaded && state.timetable.isEmpty()
-                    ? "MyCamu has no classes scheduled for this week."
-                    : state.timetableLoaded ? "Your synced timetable has no future class yet."
-                    : "Sync MyCamu to see your next class.");
+            decisionCourse.setText(state.timetableLoaded && state.timetableCoverageKnown && state.timetable.isEmpty()
+                    ? "No classes this week" : state.timetableLoaded && !state.timetableCoverageKnown
+                    ? "Schedule unverified" : state.timetableLoaded ? "No upcoming class" : "Timetable not synced");
+            decisionLabel.setText("");
             attendancePercentView.setText("—");
             heroMessageView.setText("— / — attended");
             captionView.setText("course attendance");
@@ -3032,7 +3269,7 @@ final class DashboardView extends FrameLayout {
             captionView.setText(course.code);
             if (nextClassHasApprovedOd) {
                 decisionCourse.setText(course.name);
-                decisionLabel.setText(next.date + " · " + next.time + " · approved OD");
+                decisionLabel.setText(next.date + " · " + next.time);
                 targetHintView.setText("This approved OD covers the scheduled class; it is not counted as a skip.");
                 forecastStatusView.setText("✓  APPROVED OD · NO ABSENCE IMPACT");
                 forecastStatusView.setTextColor(green);
@@ -3042,7 +3279,7 @@ final class DashboardView extends FrameLayout {
                 attendForecast = 100f * (course.attended + 1) / (course.total + 1);
                 skipForecast = 100f * course.attended / (course.total + 1);
                 decisionCourse.setText(course.name);
-                decisionLabel.setText(next.date + " · " + next.time + " · " + course.code);
+                decisionLabel.setText(next.date + " · " + next.time);
                 attendForecastView.setText(Math.round(attendForecast) + "%");
                 skipForecastView.setText(Math.round(skipForecast) + "%");
                 ((TextView) attendForecastTile.getChildAt(2)).setText(targetStatus(attendForecast));
@@ -3066,6 +3303,8 @@ final class DashboardView extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         classStartHandler.removeCallbacks(classStartRefresh);
+        if (plannerProgressAnimator != null) plannerProgressAnimator.cancel();
+        plannerProgressAnimator = null;
         super.onDetachedFromWindow();
     }
 
@@ -3087,73 +3326,65 @@ final class DashboardView extends FrameLayout {
 
     private void updatePlanner() {
         if (plannerCountView == null) return;
-        plannerCountView.setText(String.format(Locale.ROOT, "%02d", plannerCount));
+        if (targetView != null) targetView.setText(state.target + "%");
+        plannerCountView.setText(String.valueOf(plannerCount));
         plannerRadio.select(plannerAttend ? 1 : 0, false);
         Course course = state.rows.isEmpty() ? null : state.rows.get(Math.min(plannerCourse, state.rows.size() - 1));
-        if (plannerBaseline != null) plannerBaseline.setText(course == null ? "" : course.percentLabel
-                + " now · " + course.counts + (course.targetCount.isEmpty() ? "" : "\n" + course.targetCount)
-                + odCoverageSummary(course));
-        if (course == null || !course.countsKnown || course.total < 0) {
-            odOptions.setVisibility(GONE);
-            odNotice.setText(course != null && course.odCount > 0
-                    ? course.odCount + (course.odCount == 1 ? " OD class is mapped" : " OD classes are mapped")
-                        + ". Sync attendance counts before applying an OD calculation."
-                    : "Approved OD appears after your class log syncs.");
+        if (course == null || !course.countsKnown || course.total <= 0) {
+            odMode = 0;
+            odToggle.setVisibility(GONE);
+            plannerCurrentCountsView.setText("");
             plannerFeedback.setText("Sync your class counts to explore your options.");
             plannerFeedback.setTextColor(muted);
             projectionView.setText("—");
             plannerCurrentPercentView.setText("—");
+            plannerCurrentPercentView.setTextColor(muted);
+            if (targetView != null) targetView.setTextColor(muted);
             projectionView.setTextColor(muted);
             projectionStatusView.setText("Counts unavailable");
             projectionStatusView.setTextColor(muted);
-            forecastPlot.setSeries(null);
-            forecastLegend.setText("Attendance counts unavailable. Sync MyCamu to plot a forecast.");
-            forecastLegend.setOnClickListener(v -> actions.onSync());
-            forecastLegend.setMinHeight(dp(48));
             return;
         }
-        boolean canPreviewOd = course.odReconciled && course.odCredit > 0 && course.odCredit <= course.total - course.attended;
+        boolean canPreviewOd = course.odReconciled && course.odCredit > 0
+                && course.total <= 1_000_000 - course.odCredit;
         if (!canPreviewOd) odMode = 0;
-        odOptions.setVisibility(canPreviewOd ? VISIBLE : GONE);
-        for (int i = 0; i < odChips.length; i++) setChipSelected(odChips[i], i == odMode);
-        odNotice.setText(course.odCredit == 0 && course.odCount > 0 && course.odReconciled
-                ? course.odCount + (course.odCount == 1 ? " approved OD class is" : " approved OD classes are")
-                    + " already marked present and included in the recorded counts."
-                : course.odCredit == 0 && course.odCount > 0
-                ? course.odCount + (course.odCount == 1 ? " approved OD class is" : " approved OD classes are")
-                    + " mapped to this course. Sync the complete class log before changing its calculation."
-                : course.odCredit == 0 ? "No approved OD awaiting credit in the loaded class log."
-                : !canPreviewOd ? course.odCount + " OD classes mapped; " + course.odCredit
-                    + " currently marked absent. Full counts must match before previewing credit."
-                : odMode == 0 ? course.odCount + " approved OD classes mapped · " + course.odCredit
-                    + (course.odCredit == 1 ? " marked absent. Choose your college’s rule to preview."
-                    : " marked absent. Choose your college’s rule to preview.")
-                : "OD preview · " + course.odCredit + (odMode == 1 ? " classes counted as present." : " classes excluded from total.")
-                + " Recorded attendance is unchanged.");
-        Attendance baseline = new Attendance(course.code, course.name, course.attended, course.total);
-        if (odMode != 0) {
-            baseline = baseline.withApprovedOd(course.odCredit, odMode == 2);
-            plannerBaseline.setText("Recorded: " + course.attended + " / " + course.total
-                    + "\nOD preview: " + baseline.attended + " / " + baseline.total
-                    + " · " + (baseline.percentage() < state.target
-                    ? (state.target >= 100 ? "100% cannot be recovered" : "Attend " + baseline.periodsToRecover(state.target))
-                    : "Can miss " + baseline.safeAbsences(state.target)) + odCoverageSummary(course));
+        odToggle.setVisibility(canPreviewOd ? VISIBLE : GONE);
+        odToggle.setText(odMode == 1 ? "✓ Approved OD included" : "Include approved OD (" + course.odCredit + ")");
+        odToggle.setContentDescription(odMode == 1 ? "Approved OD included. Tap to show Camu attendance"
+                : "Include " + course.odCredit + " approved OD classes in projected attendance");
+        setChipSelected(odToggle, odMode == 1);
+        Attendance camu = new Attendance(course.code, course.name, course.attended, course.total);
+        Attendance baseline = odMode == 1 ? camu.withAddedOdClasses(course.odCredit) : camu;
+        plannerCurrentCountsView.setText(baseline.attended + " / " + baseline.total + (odMode == 1 ? " · with OD" : " · Camu"));
+        String defaultsKey = course.code + ":" + course.attended + "/" + course.total + ":" + state.target;
+        if (!defaultsKey.equals(plannerDefaultsKey)) {
+            boolean animate = !plannerDefaultsKey.isEmpty();
+            plannerDefaultsKey = defaultsKey;
+            plannerAttend = ForecastSeries.defaultAttend(baseline, state.target);
+            plannerCount = ForecastSeries.defaultCount(baseline, state.target);
+            animatePlannerProgress(plannerCount, animate);
         }
+        plannerCountView.setText(String.valueOf(plannerCount));
+        plannerRadio.select(plannerAttend ? 1 : 0, false);
         ForecastSeries series = new ForecastSeries(new Attendance(course.code, course.name, course.attended, course.total),
                 baseline, plannerAttend, plannerCount, state.target);
-        forecastPlot.setSeries(series);
-        forecastLegend.setOnClickListener(null);
-        forecastLegend.setText("Solid dot: recorded · Dashed: hypothetical" + (series.odPreview ? " · OD preview applied" : "")
-                + "\n0–" + plannerCount + " added classes · 0–100% attendance · Target " + state.target + "%"
-                + (series.crossing() < 0 ? "" : "\nTarget crossed at " + series.crossing() + " hypothetical classes."));
         if (baseline.total + plannerCount == 0) {
             plannerCurrentPercentView.setText("—"); projectionView.setText("—");
+            plannerCurrentPercentView.setTextColor(muted);
+            if (targetView != null) targetView.setTextColor(muted);
             projectionStatusView.setText("No classes recorded");
             plannerFeedback.setText("Add hypothetical classes to explore a plan. Recorded attendance is unchanged.");
             return;
         }
         double projected = series.points[plannerCount];
-        plannerCurrentPercentView.setText(String.format(Locale.getDefault(), "%.1f%%", baseline.percentage()));
+        double currentPercent = baseline.percentage();
+        int projectionTrendColor = projected < currentPercent ? red
+                : projected > currentPercent ? green : muted;
+        boolean belowTarget = currentPercent < state.target;
+        boolean aboveTarget = currentPercent > state.target;
+        plannerCurrentPercentView.setText(String.format(Locale.getDefault(), "%.1f%%", currentPercent));
+        plannerCurrentPercentView.setTextColor(belowTarget ? red : green);
+        if (targetView != null) targetView.setTextColor(green);
         Attendance forecast = new Attendance(course.code, course.name,
                 baseline.attended + (plannerAttend ? plannerCount : 0), baseline.total + plannerCount);
         plannerFeedback.setText(projected >= state.target
@@ -3163,10 +3394,38 @@ final class DashboardView extends FrameLayout {
                     + " consecutive classes to reach " + state.target + "%.");
         plannerFeedback.setTextColor(projected >= state.target ? green : red);
         projectionView.setText(String.format(Locale.getDefault(), "%.1f%%", projected));
-        projectionView.setTextColor(projected >= state.target ? green : red);
+        projectionView.setTextColor(projectionTrendColor);
         projectionStatusView.setText(String.format(Locale.getDefault(), "%+.1f POINTS · %s",
-                projected - baseline.percentage(), projected >= state.target ? "ON TRACK" : "BELOW TARGET"));
-        projectionStatusView.setTextColor(projected >= state.target ? green : red);
+                projected - currentPercent, projected >= state.target ? "ON TRACK" : "BELOW TARGET"));
+        projectionStatusView.setTextColor(projectionTrendColor);
+    }
+
+    private void animatePlannerProgress(int progress, boolean animate) {
+        if (plannerProgressAnimator != null) plannerProgressAnimator.cancel();
+        int targetProgress = progress * PLANNER_PROGRESS_STEPS_PER_CLASS;
+        if (!animate || targetProgress == forecastAmount.getProgress()
+                || android.os.Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
+            forecastAmount.setProgress(targetProgress);
+            plannerProgressAnimator = null;
+            return;
+        }
+        ValueAnimator animator = ValueAnimator.ofInt(forecastAmount.getProgress(), targetProgress);
+        plannerProgressAnimator = animator;
+        animator.setDuration(720);
+        animator.setInterpolator(new DecelerateInterpolator(1.1f));
+        animator.addUpdateListener(value -> {
+            forecastAmount.setProgress((int) value.getAnimatedValue());
+            if (value.getAnimatedFraction() >= 1f && plannerProgressAnimator == value)
+                plannerProgressAnimator = null;
+        });
+        animator.start();
+    }
+
+    private void setPlannerCountFromAccessibility(SeekBar bar, int count) {
+        plannerCount = Math.max(0, Math.min(20, count));
+        bar.setProgress(plannerCount * PLANNER_PROGRESS_STEPS_PER_CLASS);
+        updatePlanner();
+        SignalDrawing.tick(bar);
     }
 
     private String odCoverageSummary(Course course) {
@@ -3196,7 +3455,7 @@ final class DashboardView extends FrameLayout {
     }
 
     private AnimatedContentView animated(View content, String key) {
-        return new AnimatedContentView(getContext(), content, revealedContent.contains(key),
+        return new AnimatedContentView(getContext(), content, veyl || revealedContent.contains(key),
                 () -> revealedContent.add(key));
     }
 
@@ -3213,8 +3472,8 @@ final class DashboardView extends FrameLayout {
 
     private TextView label(String value, float size, int color, int style) {
         TextView view = text(value, size, color, style);
-        view.setTypeface(cyberpunk ? displayTypeface : uiBoldTypeface);
-        view.setLetterSpacing(palette.themeIndex == AppPalette.SIGNAL ? .09f : .055f);
+        view.setTypeface(cyberpunk ? displayTypeface : compactTypeface, Typeface.BOLD);
+        view.setLetterSpacing(veyl ? 0f : palette.themeIndex == AppPalette.SIGNAL ? .09f : .055f);
         return view;
     }
 
@@ -3433,6 +3692,10 @@ final class DashboardView extends FrameLayout {
         }
 
         void moveTo(int page, boolean animate) {
+            moveTo(page, animate, null);
+        }
+
+        void moveTo(int page, boolean animate, Runnable settled) {
             if (navIndicatorAnimator != null) {
                 navIndicatorAnimator.cancel();
                 navIndicatorAnimator = null;
@@ -3440,6 +3703,7 @@ final class DashboardView extends FrameLayout {
             if (!animate || android.os.Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
                 position = page;
                 invalidateSelf();
+                if (settled != null) settled.run();
                 return;
             }
             navIndicatorAnimator = ValueAnimator.ofFloat(position, page);
@@ -3448,6 +3712,11 @@ final class DashboardView extends FrameLayout {
             navIndicatorAnimator.addUpdateListener(value -> {
                 position = (float) value.getAnimatedValue();
                 invalidateSelf();
+            });
+            navIndicatorAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animation) {
+                    if (settled != null) settled.run();
+                }
             });
             navIndicatorAnimator.start();
         }
@@ -3460,11 +3729,17 @@ final class DashboardView extends FrameLayout {
             canvas.drawRoundRect(outer, outerRadius, outerRadius, fill);
             canvas.drawRoundRect(outer, outerRadius, outerRadius, outline);
             if (bounds.width() == 0 || navTabs[0] == null) return;
-            int first = Math.max(0, Math.min(navTabs.length - 1, (int) position));
-            int second = Math.min(navTabs.length - 1, first + 1);
-            float progress = position - first;
+            int first = 0;
+            for (int i = 0; i <= position && i < navTabs.length; i++)
+                if (navTabs[i].getWidth() > 0) first = i;
+            int second = first;
+            for (int i = first + 1; i < navTabs.length; i++) {
+                if (navTabs[i].getWidth() > 0) { second = i; break; }
+            }
+            float progress = second == first ? 0f : Math.max(0f, Math.min(1f,
+                    (position - first) / (second - first)));
             View start = navTabs[first], end = navTabs[second];
-            if (start.getWidth() == 0 || end.getWidth() == 0) return;
+            if (start.getWidth() == 0) return;
             float leftStart = start.getLeft() + dp(1);
             float rightStart = start.getRight() - dp(1);
             float leftEnd = end.getLeft() + dp(1);
@@ -3492,40 +3767,50 @@ final class DashboardView extends FrameLayout {
         final CourseGroup group;
         final LinearLayout root;
         private final ArrayList<Course> subjects = new ArrayList<>();
+        private final ArrayList<View> subjectMetrics = new ArrayList<>();
+        private final Map<Course, View> subjectDetails = new HashMap<>();
+        private TextView percentage;
+        private LinearLayout header;
+        private View tape;
 
         CourseGroupRow(CourseGroup group) {
             this.group = group;
             root = card();
-            root.setPadding(dp(17), dp(15), dp(17), dp(15));
+            root.setPadding(dp(18), dp(18), dp(18), dp(18));
             subjects.add(group.lecture);
             subjects.addAll(group.labs);
 
-            LinearLayout header = row();
+            header = row();
             header.setGravity(Gravity.CENTER_VERTICAL);
             TextView courseName = text(group.lecture.name, 16, ink, Typeface.BOLD);
             courseName.setMaxLines(2);
             courseName.setEllipsize(android.text.TextUtils.TruncateAt.END);
             header.addView(courseName, new LinearLayout.LayoutParams(0, -2, 1));
-            boolean atRisk = group.priority() < state.target;
-            int statusColor = atRisk ? red : green;
+            boolean atRisk = false;
+            for (Course subject : subjects) if (subject.below) { atRisk = true; break; }
+            int statusColor = !group.lecture.countsKnown ? muted : atRisk ? red : green;
             int badgeBackground = statusTint(statusColor);
             int badgeForeground = statusColor;
-            TextView percentage = text(group.lecture.percentLabel, 13, badgeForeground, Typeface.BOLD);
+            percentage = text(group.lecture.percentLabel, 13, badgeForeground, Typeface.BOLD);
             percentage.setGravity(Gravity.CENTER);
             percentage.setPadding(dp(10), dp(8), dp(10), dp(8));
             percentage.setBackground(shape(badgeBackground, 9, 0));
             LinearLayout.LayoutParams percentageParams = lp(-2, -2);
             percentageParams.leftMargin = dp(10);
             header.addView(percentage, percentageParams);
+            TextView disclosure = text(group.lecture.expanded ? "⌃" : "⌄", 20, ink, Typeface.NORMAL);
+            disclosure.setGravity(Gravity.CENTER);
+            header.addView(disclosure, lp(dp(34), dp(44)));
             header.setOnClickListener(v -> actions.onCourse(group.lecture.code));
-            header.setContentDescription(courseHeading(group.lecture) + (atRisk ? ", needs focus" : ", on track")
+            header.setContentDescription(courseHeading(group.lecture) + (!group.lecture.countsKnown
+                    ? ", attendance pending" : atRisk ? ", needs focus" : ", on track")
                     + ". Tap to expand course guidance.");
             root.addView(header);
-            View tape = new View(getContext());
+            tape = new View(getContext());
             tape.setBackground(shape(statusColor, 0, 0));
             LinearLayout.LayoutParams tapeParams = topLp(dp(48), dp(5), 5);
             tapeParams.gravity = Gravity.RIGHT;
-            root.addView(tape, tapeParams);
+            if (group.lecture.countsKnown) root.addView(tape, tapeParams);
 
             // Full-width rows keep both attendance decisions readable, including lab/theory pairs.
             LinearLayout meters = column();
@@ -3534,23 +3819,27 @@ final class DashboardView extends FrameLayout {
                 String kind = isLabCourse(subject.code) ? "LAB" : "THEORY";
                 if (isLabCourse(group.lecture.code) && subject == group.lecture) kind = "LAB";
                 LinearLayout metric = metric(subject, kind);
-                LinearLayout.LayoutParams metricParams = topLp(-1, -2, i == 0 ? 0 : 8);
+                subjectMetrics.add(metric);
+                LinearLayout.LayoutParams metricParams = topLp(-1, -2, i == 0 ? 0 : 12);
                 meters.addView(metric, metricParams);
             }
-            root.addView(meters, topLp(-1, -2, 2));
+            root.addView(meters, topLp(-1, -2, 8));
             for (Course subject : subjects) {
                 if (!subject.expanded) continue;
+                LinearLayout details = column();
+                subjectDetails.put(subject, details);
                 TextView guidance = text(subject.guidance, 10, muted, Typeface.NORMAL);
                 guidance.setPadding(dp(2), dp(8), dp(2), 0);
                 guidance.setContentDescription(subject.status + ". " + subject.guidance);
-                root.addView(guidance);
-                root.addView(courseTrace(subject), topLp(-1, -2, 12));
+                details.addView(guidance);
+                details.addView(courseTrace(subject), topLp(-1, -2, 12));
                 TextView planner = text("Try in What if?  →", 12, linkInk, Typeface.BOLD);
                 planner.setPadding(dp(2), dp(8), 0, dp(8));
                 planner.setMinHeight(dp(48));
                 planner.setGravity(Gravity.CENTER_VERTICAL);
                 planner.setOnClickListener(v -> openPlannerFor(subject.code));
-                root.addView(planner);
+                details.addView(planner);
+                root.addView(details);
             }
             StringBuilder description = new StringBuilder(courseHeading(group.lecture));
             for (Course subject : subjects) {
@@ -3563,13 +3852,9 @@ final class DashboardView extends FrameLayout {
 
         private LinearLayout metric(Course subject, String kind) {
             LinearLayout box = column();
-            box.setPadding(dp(2), dp(6), dp(2), dp(6));
+            box.setPadding(dp(2), dp(8), dp(2), dp(8));
             box.setFocusable(true);
-            String identity = kind + (subject.code.isEmpty() ? "" : " / " + subject.code);
-            box.addView(label(identity, 10, muted, Typeface.BOLD));
             int statusColor = courseThemeColor(subject);
-            TextView percent = text(subject.percentLabel, 15, statusColor, Typeface.BOLD);
-            box.addView(percent, topLp(-1, -2, 2));
 
             final String canMiss;
             final String mustAttend;
@@ -3590,20 +3875,42 @@ final class DashboardView extends FrameLayout {
                             (target * subject.total - 100d * subject.attended) / (100d - target) - 1e-9d)));
                 }
             }
+            if ("LAB".equals(kind)) {
+                LinearLayout labLabel = row();
+                labLabel.setGravity(Gravity.CENTER_VERTICAL);
+                TextView labBadge = text("LAB CLASS", 12, green, Typeface.BOLD);
+                labBadge.setPadding(dp(10), dp(6), dp(10), dp(6));
+                labBadge.setBackground(shape(soft, 20, 0));
+                labLabel.addView(labBadge);
+                LinearLayout.LayoutParams codeParams = lp(-2, -2);
+                codeParams.leftMargin = dp(8);
+                labLabel.addView(text(subject.code, 11, muted, Typeface.BOLD), codeParams);
+                box.addView(labLabel, topLp(-2, -2, 2));
+            }
             LinearLayout stats = row();
             stats.addView(attendanceMetricTile("CAN MISS", canMiss, !subject.below && !"—".equals(canMiss),
                     false), new LinearLayout.LayoutParams(0, -2, 1f));
             LinearLayout.LayoutParams second = new LinearLayout.LayoutParams(0, -2, 1f);
             second.leftMargin = dp(8);
             stats.addView(attendanceMetricTile("MUST ATTEND", mustAttend, false, subject.below), second);
-            box.addView(stats, topLp(-1, -2, 7));
-            AttendanceProgressBar meter = new AttendanceProgressBar(getContext(), subject.code,
-                    subject.percent, statusColor);
-            meter.setContentDescription("Attendance " + subject.percentLabel);
-            box.addView(meter, topLp(-1, dp(7), 9));
+            if (subject.expanded) box.addView(stats, topLp(-1, -2, 0));
+            if (subject.countsKnown) {
+                AttendanceProgressBar meter = new AttendanceProgressBar(getContext(), subject.code,
+                        subject.percent, statusColor);
+                meter.setContentDescription("Attendance " + subject.percentLabel);
+                box.addView(meter, topLp(-1, dp(7), 12));
+            }
             String detail = subject.countsKnown ? subject.attended + " / " + subject.total + " classes"
                     : "Attendance counts unavailable";
-            box.addView(text(detail, 11, muted, Typeface.NORMAL), topLp(-1, -2, 4));
+            box.addView(text(detail, 11, muted, Typeface.NORMAL), topLp(-1, -2, 6));
+            if (!subject.expanded && !subject.guidance.isEmpty()) {
+                TextView nextStep = text(subject.guidance, 11, subject.below ? palette.highlight : muted, Typeface.BOLD);
+                nextStep.setMaxLines(2);
+                nextStep.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                nextStep.setPadding(dp(10), dp(9), dp(10), dp(9));
+                nextStep.setBackground(shape(raisedSurface, 9, 0));
+                box.addView(nextStep, topLp(-1, -2, 9));
+            }
             box.setContentDescription(kind + " " + courseHeading(subject) + ". "
                     + subject.percentLabel + ". Can miss " + canMiss
                     + ". Must attend " + ("N/A".equals(mustAttend) ? "not recoverable at 100% target" : mustAttend)
@@ -3615,7 +3922,7 @@ final class DashboardView extends FrameLayout {
         private LinearLayout attendanceMetricTile(String title, String value, boolean positive, boolean warning) {
             LinearLayout tile = column();
             tile.setGravity(Gravity.CENTER);
-            tile.setPadding(dp(8), dp(10), dp(8), dp(10));
+            tile.setPadding(dp(12), dp(14), dp(12), dp(14));
             boolean strongSignalFill = palette.themeIndex == AppPalette.SIGNAL && (positive || warning);
             int statusColor = positive ? green : warning ? amber : ink;
             int background = positive ? (strongSignalFill ? hero : statusTint(statusColor))
@@ -3627,7 +3934,7 @@ final class DashboardView extends FrameLayout {
             TextView labelText = text(title, 10, foreground, Typeface.BOLD);
             labelText.setGravity(Gravity.CENTER);
             tile.addView(labelText);
-            TextView number = text(value, 31, foreground, Typeface.BOLD);
+            TextView number = text(value, 32, foreground, Typeface.BOLD);
             number.setGravity(Gravity.CENTER);
             number.setIncludeFontPadding(false);
             tile.addView(number, topLp(-1, -2, 4));
@@ -3636,12 +3943,29 @@ final class DashboardView extends FrameLayout {
 
         boolean matches() {
             boolean hasMatch = false;
-            boolean hasFocus = false;
             for (Course subject : subjects) {
-                hasMatch |= DashboardView.this.matches(subject, query);
-                hasFocus |= subject.below;
+                hasMatch |= DashboardView.this.matches(subject, query)
+                        && matchesCourseFilter(subject, courseFilter);
             }
-            return hasMatch && (!belowOnly || hasFocus);
+            return hasMatch;
+        }
+
+        void refreshSubjects() {
+            for (int i = 0; i < subjects.size(); i++) {
+                Course subject = subjects.get(i);
+                boolean visible = DashboardView.this.matches(subject, query)
+                        && matchesCourseFilter(subject, courseFilter);
+                subjectMetrics.get(i).setVisibility(visible ? VISIBLE : GONE);
+                View details = subjectDetails.get(subject);
+                if (details != null) details.setVisibility(visible ? VISIBLE : GONE);
+            }
+            boolean lectureVisible = DashboardView.this.matches(group.lecture, query)
+                    && matchesCourseFilter(group.lecture, courseFilter);
+            percentage.setVisibility(lectureVisible ? VISIBLE : GONE);
+            tape.setVisibility(lectureVisible && group.lecture.countsKnown ? VISIBLE : GONE);
+            header.setOnClickListener(lectureVisible ? v -> actions.onCourse(group.lecture.code) : null);
+            header.setContentDescription(lectureVisible ? courseHeading(group.lecture) + ". Tap to expand course guidance."
+                    : group.lecture.name + ", matching lab courses below");
         }
     }
 
@@ -3761,7 +4085,7 @@ final class DashboardView extends FrameLayout {
 
     private int weekPulseHeight() {
         float fontScale = getResources().getConfiguration().fontScale;
-        return dp(76 + Math.max(0f, fontScale - 1f) * 40f);
+        return dp((BuildConfig.MYCAMU_ONLY ? 92 : 76) + Math.max(0f, fontScale - 1f) * 40f);
     }
 
     private final class WeekPulseView extends View {
@@ -3783,9 +4107,19 @@ final class DashboardView extends FrameLayout {
             int total = 0;
             long now = System.currentTimeMillis();
             long nextTime = Long.MAX_VALUE;
+            Calendar start = Calendar.getInstance();
+            start.setTimeInMillis(now);
+            start.add(Calendar.DATE, -((start.get(Calendar.DAY_OF_WEEK) + 5) % 7));
+            start.set(Calendar.HOUR_OF_DAY, 0);
+            start.set(Calendar.MINUTE, 0);
+            start.set(Calendar.SECOND, 0);
+            start.set(Calendar.MILLISECOND, 0);
+            Calendar end = (Calendar) start.clone();
+            end.add(Calendar.DATE, 7);
             if (schedule != null) {
                 for (ScheduleItem item : schedule) {
-                    if (item.allDay || item.cancelled || item.startsAt <= 0) continue;
+                    if (item.allDay || item.cancelled || item.startsAt < start.getTimeInMillis()
+                            || item.startsAt >= end.getTimeInMillis()) continue;
                     Calendar day = Calendar.getInstance();
                     day.setTimeInMillis(item.startsAt);
                     int index = day.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY;
@@ -3810,6 +4144,37 @@ final class DashboardView extends FrameLayout {
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
+            if (BuildConfig.MYCAMU_ONLY) {
+                float step = getWidth() / 7f;
+                Calendar monday = Calendar.getInstance();
+                monday.add(Calendar.DATE, -((monday.get(Calendar.DAY_OF_WEEK) + 5) % 7));
+                String[] weekdays = {"M", "T", "W", "T", "F", "S", "S"};
+                paint.setStyle(Paint.Style.FILL);
+                paint.setTextAlign(Paint.Align.CENTER);
+                paint.setTypeface(uiBoldTypeface);
+                for (int column = 0; column < 7; column++) {
+                    int index = (column + 1) % 7;
+                    float left = column * step + dp(2), right = (column + 1) * step - dp(2);
+                    paint.setColor(surface);
+                    canvas.drawRoundRect(left, dp(2), right, getHeight() - dp(8), dp(11), dp(11), paint);
+                    paint.setTextSize(sp(10));
+                    paint.setColor(muted);
+                    canvas.drawText(weekdays[column], (left + right) / 2, dp(21), paint);
+                    Calendar date = (Calendar) monday.clone();
+                    date.add(Calendar.DATE, column);
+                    paint.setTextSize(sp(13));
+                    paint.setColor(ink);
+                    canvas.drawText(String.valueOf(date.get(Calendar.DAY_OF_MONTH)), (left + right) / 2, dp(43), paint);
+                    if (counts[index] > 0) {
+                        paint.setColor(raisedSurface);
+                        canvas.drawRoundRect(left + dp(5), dp(51), right - dp(5), dp(76), dp(8), dp(8), paint);
+                    }
+                    paint.setTextSize(sp(12));
+                    paint.setColor(counts[index] > 0 ? palette.highlight : muted);
+                    canvas.drawText(String.valueOf(counts[index]), (left + right) / 2, dp(68), paint);
+                }
+                return;
+            }
             float width = getWidth();
             float step = width / 7f;
             float baseY = getHeight() - sp(10) - sp(11) - dp(12);
@@ -3924,7 +4289,7 @@ final class DashboardView extends FrameLayout {
             LinearLayout.LayoutParams barParams = topLp(dp(64), dp(7), 4);
             barParams.gravity = Gravity.RIGHT;
             percent.addView(bar, barParams);
-            if (!course.targetCount.isEmpty()) {
+            if (!overviewPreview && !course.targetCount.isEmpty()) {
                 TextView targetCount = text(course.targetCount, 10, statusColor, Typeface.BOLD);
                 targetCount.setGravity(Gravity.RIGHT);
                 targetCount.setMaxLines(2);

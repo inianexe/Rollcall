@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 
 final class ReleaseUpdateNotifier {
     private static final String API = "https://api.github.com/repos/inianexe/Rollcall/releases?per_page=10";
+    static final long REMINDER_DELAY = 24L * 60 * 60 * 1000;
     private static final long CHECK_INTERVAL = 6L * 60 * 60 * 1000;
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
@@ -45,15 +46,22 @@ final class ReleaseUpdateNotifier {
         Context app = context.getApplicationContext();
         android.content.SharedPreferences prefs = app.getSharedPreferences("release_updates", Context.MODE_PRIVATE);
         long now = System.currentTimeMillis();
-        if (now - prefs.getLong("last_check", 0) < CHECK_INTERVAL) return;
+        long snoozedUntil = prefs.getLong("snoozed_until", 0);
+        if (now - prefs.getLong("last_check", 0) < CHECK_INTERVAL
+                && !(snoozedUntil > 0 && now >= snoozedUntil)) return;
         EXECUTOR.execute(() -> {
             try {
                 Release release = fetchLatest(app);
                 prefs.edit().putLong("last_check", now).apply();
-                boolean deferred = release != null && release.tag.equals(prefs.getString("snoozed_tag", ""))
-                        && now < prefs.getLong("snoozed_until", 0);
+                boolean deferred = release != null && isDeferred(release.tag,
+                        prefs.getString("snoozed_tag", ""), prefs.getLong("snoozed_until", 0), now);
                 if (release != null && !deferred && isNewer(release, app)) {
-                    new Handler(Looper.getMainLooper()).post(() -> openUpdate(app, release));
+                    prefs.edit().remove("snoozed_until").apply();
+                    new Handler(Looper.getMainLooper()).post(() -> {
+                        if (context instanceof android.app.Activity
+                                && !((android.app.Activity) context).isFinishing()
+                                && !((android.app.Activity) context).isDestroyed()) openUpdate(context, release);
+                    });
                 }
             } catch (Exception ignored) {
                 // An optional update lookup must not affect app startup or MyCamu sync.
@@ -95,7 +103,7 @@ final class ReleaseUpdateNotifier {
         return intent;
     }
 
-    private static Release fetchLatest(Context context) throws Exception {
+    static Release fetchLatest(Context context) throws Exception {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(API).openConnection();
@@ -130,7 +138,7 @@ final class ReleaseUpdateNotifier {
                     JSONObject asset = assets.optJSONObject(i);
                     if (asset == null) continue;
                     String name = asset.optString("name", ""), download = asset.optString("browser_download_url", "");
-                    if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".apk") || !isGithubDownload(download)) continue;
+                    if (!matchesApk(name, context.getPackageName().endsWith(".emergency")) || !isGithubDownload(download)) continue;
                     return new Release(versionName, release.optString("name", "Rollcall update"),
                             notes, url, name, download, asset.optString("digest", ""), versionCode, policy);
                 }
@@ -139,6 +147,26 @@ final class ReleaseUpdateNotifier {
         } finally {
             if (connection != null) connection.disconnect();
         }
+    }
+
+    static boolean matchesApk(String name, boolean emergency) {
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".apk") && !lower.contains("debug")
+                && lower.contains("emergency") == emergency;
+    }
+
+    static boolean isDeferred(String tag, String snoozedTag, long until, long now) {
+        return tag.equals(snoozedTag) && now < until;
+    }
+
+    static void snooze(Context context, String tag) {
+        context.getSharedPreferences("release_updates", Context.MODE_PRIVATE).edit()
+                .putString("snoozed_tag", tag)
+                .putLong("snoozed_until", System.currentTimeMillis() + REMINDER_DELAY).apply();
+        ReleaseUpdateWorker.remind(context);
+        android.app.NotificationManager manager = (android.app.NotificationManager)
+                context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) manager.cancel(ReleaseUpdateWorker.NOTIFICATION_ID);
     }
 
     static String parsePolicy(String body) {
@@ -161,7 +189,7 @@ final class ReleaseUpdateNotifier {
         return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
     }
 
-    private static boolean isNewer(Release release, Context context) throws PackageManager.NameNotFoundException {
+    static boolean isNewer(Release release, Context context) throws PackageManager.NameNotFoundException {
         return release.versionCode > 0 ? release.versionCode > versionCode(context)
                 : isNewer(release.tag, versionName(context));
     }

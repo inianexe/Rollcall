@@ -13,7 +13,8 @@ public final class DashboardTestActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        int canvas = AppPalette.get(0).canvas;
+        AppPalette palette = AppPalette.get(getIntent().getIntExtra("theme", AppPalette.SIGNAL));
+        int canvas = palette.canvas;
         getWindow().setStatusBarColor(Build.VERSION.SDK_INT >= 30 ? Color.TRANSPARENT : canvas);
         getWindow().setNavigationBarColor(Build.VERSION.SDK_INT >= 30 ? Color.TRANSPARENT : canvas);
         getWindow().getDecorView().setBackgroundColor(canvas);
@@ -33,12 +34,14 @@ public final class DashboardTestActivity extends Activity {
             @Override public void onAbout() { }
             @Override public void onProfile() { }
             @Override public void onRemindersToggle() { }
-            @Override public void onFilter(boolean belowOnly) { }
+            @Override public void onFilter(int filter) { }
             @Override public void onQuery(String value) { }
             @Override public void onCourse(String code) { }
+            @Override public void onSemester(String key) { }
             @Override public void onAnnouncementReceipt(String campaignId, String receiptState) { }
             @Override public void onHomePageShown() { }
-        }, AppPalette.get(0));
+            @Override public void onLivePageShown() { }
+        }, palette);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(canvas);
         root.setOnApplyWindowInsetsListener((view, insets) -> {

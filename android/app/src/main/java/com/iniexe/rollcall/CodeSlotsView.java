@@ -22,11 +22,12 @@ final class CodeSlotsView extends LinearLayout {
         setPadding(dp(8), dp(8), dp(8), dp(8));
         setGravity(Gravity.CENTER);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        Typeface mono = ThemeTypography.load(context, AppPalette.SIGNAL).mono;
         for (int i = 0; i < slots.length; i++) {
             TextView slot = new TextView(context);
             slot.setGravity(Gravity.CENTER);
             slot.setTextSize(24);
-            slot.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            slot.setTypeface(mono, Typeface.BOLD);
             slot.setTextColor(ink);
             GradientDrawable background = new GradientDrawable();
             background.setColor(surface);
